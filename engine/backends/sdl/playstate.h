@@ -518,6 +518,10 @@ struct PlayState {
     const omk::UiWalk * optWalkSeen{};   // the walk of 29 the options were opened for
     bool optEntered{};   // focused for this visit to panel 0x004CF420
     std::pair<int, int> pendingDisplay{};   // options row 2, served between frames
+    // row 2's `Auto` (`[OMK] resolution`, `Frontend::deviceDisplay`): the
+    // frame follows the device's own size - the Switch docked or not
+    bool displayAuto = false;
+    std::pair<int, int> displayAutoAsked{};   // the device size last asked for (one try a change)
     // THE HOST, through the gateway (`platform/frontend.h`): the frontend
     // backend's own object behind the interface. The GPU windows are the
     // GPU glue's (`playgpu_<backend>.cpp`), not members.

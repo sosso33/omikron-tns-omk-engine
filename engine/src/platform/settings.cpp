@@ -235,6 +235,21 @@ Settings resolveSettings(const OptionsFile& ini,
             }
         }
 
+        if (const std::string* w = ini.find(kOmk, "resolution")) {
+            int rw = 0, rh = 0;
+            if (*w == "auto" || *w == "Auto") {
+                s.resolutionW = s.resolutionH = 0;
+                s.resolutionSource = Settings::Source::Ini;
+            } else if (std::sscanf(w->c_str(), "%dx%d", &rw, &rh) == 2 && rw >= 320 && rh >= 240 &&
+                       rw <= 1920 && rh <= 1080) {
+                s.resolutionW = rw;
+                s.resolutionH = rh;
+                s.resolutionSource = Settings::Source::Ini;
+            } else {
+                std::fprintf(stderr, "settings: [OMK] resolution = %s is not auto|WxH - ignored\n", w->c_str());
+            }
+        }
+
         // ---- [Restored], what the original planned and never shipped ------
         takeInt(kRestored, "weather", s.restoredWeather, s.restoredWeatherSource);
         if (s.restoredWeather < 0 || s.restoredWeather > 1) {

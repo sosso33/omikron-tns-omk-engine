@@ -808,6 +808,10 @@ larger card allows.
   invariant, CLAUDE.md §1) - test it.
 
 **S4 - docked and handheld.** ~1 day.
+* **2026-11-28: the resize at a mode change is in** (`todo/deko3d.md` D3):
+  the frontend asks for the new mode's size through options row 2's door;
+  deko3d remakes its swapchain and targets (tried on the console with
+  `OMK_SWITCH_FAKE_DOCK`); GLES takes the same door, not yet tried.
 * The mode changes at run time (dock in/out): SDL reports a resize; the GLES
   backend's targets must re-create at the new size, or the port keeps one
   size and lets the present scale. Read what the backend already does on a

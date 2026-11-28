@@ -1416,7 +1416,13 @@ void PlayState::modesScreenWalk(omk::Input& in, omk::OptionsMenu& optMenu, omk::
             optWalkSeen = walk.get();
             optMenu.open(openScreen == omk::screen::StartMenu ? 1 : 0, settings.v);
             std::vector<std::string> modes;
-            const int cur = front.displayModes(dispW, dispH, modes);
+            int cur = front.displayModes(dispW, dispH, modes);
+            // a device with a size of its own (the Switch): `Auto` first -
+            // the device's size, docked or not (`[OMK] resolution`)
+            if (const std::string a = front.deviceDisplayLabel(); !a.empty()) {
+                modes.insert(modes.begin(), a);
+                cur = displayAuto ? 0 : cur + 1;
+            }
             optMenu.setDevices(2, modes, cur);
             // row 8's drivers: the GPU backend running, then string 68,
             // "Rendu logiciel", which `0x00493380` draws for the last one
@@ -1812,6 +1818,31 @@ void PlayState::modesOptionsHost(bool optHost, bool optOnSneakTab, omk::OptionsM
             const omk::SettingsBlock& v = settings.v;
             switch (item) {
             case 2:
+                if (!front.deviceDisplayLabel().empty()) {
+                    // A DEVICE WITH ITS OWN SIZE (the Switch): the row is
+                    // `[OMK] resolution` too - `Auto` (a label with no size,
+                    // read as 0x0, `OptionsMenu`) follows the device, a size
+                    // holds the frame; written to the config for the next
+                    // start, which the save header cannot carry
+                    const bool autoNow = v.screenX <= 0 || v.screenY <= 0;
+                    int dw = v.screenX, dh = v.screenY;
+                    if (autoNow && !front.deviceDisplay(dw, dh)) { dw = dispW; dh = dispH; }
+                    displayAuto = autoNow;
+                    displayAutoAsked = autoNow ? std::make_pair(dw, dh) : std::make_pair(0, 0);
+                    settings.resolutionW = autoNow ? 0 : dw;
+                    settings.resolutionH = autoNow ? 0 : dh;
+                    const std::string val = autoNow ? std::string("auto")
+                                                    : std::to_string(dw) + "x" + std::to_string(dh);
+                    const bool ok = omk::writeOptionsFile(configFile, {{"omk", "resolution", val}});
+                    std::printf("options: resolution %s - %s %s\n", val.c_str(),
+                                ok ? "written to" : "NOT written to", configFile.c_str());
+                    // the block carries the size that RUNS, never `Auto`'s 0
+                    settings.v.screenX = dw;
+                    settings.v.screenY = dh;
+                    if (saveSettings) saveSettings = settings.v;
+                    if (dw != dispW || dh != dispH) pendingDisplay = {dw, dh};
+                    break;
+                }
                 if (v.screenX != dispW || v.screenY != dispH) {
                     pendingDisplay = {v.screenX, v.screenY};
                 }

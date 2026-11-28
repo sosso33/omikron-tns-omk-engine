@@ -242,6 +242,13 @@ public:
     virtual bool fullscreen() const { return false; }
     // The frame size changed (options row 2); -> false if it could not.
     virtual bool resize(int, int) { return false; }
+    // THE DEVICE'S OWN FRAME SIZE, where it has one - the Switch's, 1280x720
+    // handheld and 1920x1080 docked (`todo/deko3d.md` D3): -> true with it,
+    // as it is NOW. Options row 2's `Auto` entry follows it (the frame
+    // remade when the console is docked or taken out); `label` names that
+    // entry. False elsewhere: no `Auto` entry, the row as the original's.
+    virtual bool deviceDisplay(int& /*w*/, int& /*h*/) { return false; }
+    virtual std::string deviceDisplayLabel() const { return {}; }
     // OPTIONS ROW 2's list - the host's display modes, named as the
     // engine labels them ("W x H x 16 bpp"),
     // the running size among them; -> the running size's index.

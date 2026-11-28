@@ -9,6 +9,11 @@
 #include "input/pad.h"
 #include "ui/surface.h"
 
+#if defined(__SWITCH__)
+#include <switch.h>   // appletGetOperationMode - the dock (`displayModeSize`)
+#include "platform/env.h"
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -167,7 +172,13 @@ private:
 // what is running.
 int optionDisplayModes(int curW, int curH, std::vector<std::string>& names) {
     std::vector<std::pair<int, int>> modes;
-#if defined(OMK_SDL3)
+#if defined(__SWITCH__)
+    // THE SWITCH's: no display modes to ask SDL for (no window under deko3d)
+    // - the handheld's panel, the dock's 1080p, and the 4:3 frame
+    // (`switch_main.cpp`); the `Auto` entry before them is the frontend's
+    // (`deviceDisplay`), put there by the menu's host
+    modes = {{1280, 720}, {1920, 1080}, {960, 720}};
+#elif defined(OMK_SDL3)
     int n = 0;
     const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
     if (SDL_DisplayMode** ms = SDL_GetFullscreenDisplayModes(disp, &n)) {
@@ -189,6 +200,7 @@ int optionDisplayModes(int curW, int curH, std::vector<std::string>& names) {
     modes.erase(std::unique(modes.begin(), modes.end()), modes.end());
     modes.erase(std::remove_if(modes.begin(), modes.end(), [](const auto& m) {
                     return m.first < 640 || m.second < 480; }), modes.end());
+#if !defined(__SWITCH__)   // (four at most there - and GCC 15 warns of this branch's copy on a list it can size)
     if (modes.size() > 32) {
         // keep the running size inside the 32
         const auto cur = std::find(modes.begin(), modes.end(), std::make_pair(curW, curH));
@@ -197,6 +209,7 @@ int optionDisplayModes(int curW, int curH, std::vector<std::string>& names) {
                                       static_cast<std::ptrdiff_t>(modes.size()) - 32);
         modes = std::vector<std::pair<int, int>>(modes.begin() + lo, modes.begin() + lo + 32);
     }
+#endif
     names.clear();
     int current = 0;
     for (std::size_t i = 0; i < modes.size(); ++i) {
@@ -333,6 +346,25 @@ bool SdlFrontend::resize(int w, int h) {
     logical();
     return tex_ != nullptr;
 }
+
+#if defined(__SWITCH__)
+// THE DOCK (`todo/deko3d.md` D3). libnx keeps the operation mode, brought up
+// to date by `appletMainLoop` (SDL's pump calls it) on the applet's
+// OperationModeChanged message: 1920x1080 docked, 1280x720 handheld.
+bool SdlFrontend::deviceDisplay(int& w, int& h) {
+    // `OMK_SWITCH_FAKE_DOCK=N`: the mode taken as flipped from the Nth ask
+    // to the 2Nth (one a frame) - the resize tried on a console that stays
+    // in the hand
+    static const long fake = omk::envInt("OMK_SWITCH_FAKE_DOCK", 0);
+    static long asked = 0;
+    ++asked;
+    int docked = appletGetOperationMode() == AppletOperationMode_Console ? 1 : 0;
+    if (fake > 0 && asked >= fake && asked < 2 * fake) docked ^= 1;
+    w = docked ? 1920 : 1280;
+    h = docked ? 1080 : 720;
+    return true;
+}
+#endif
 
 bool SdlFrontend::open(int w, int h, const std::string& title) {
     w_ = w; h_ = h;

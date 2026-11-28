@@ -412,6 +412,10 @@ void OptionsMenu::apply(int item) {
         int w = 0, h = 0;
         if (std::sscanf(d->second[static_cast<std::size_t>(r.current)].c_str(),
                         "%d x %d", &w, &h) == 2) { s_.screenX = w; s_.screenY = h; }
+        // a label with no size - the `Auto` entry a device with a size of
+        // its own puts first (`Frontend::deviceDisplay`, the Switch): 0x0,
+        // which the host reads as "follow the device"
+        else { s_.screenX = 0; s_.screenY = 0; }
         break;
     }
     case kRowClip:         s_.clipDistance = std::min(v, 200); break;   // `jbe` - unsigned

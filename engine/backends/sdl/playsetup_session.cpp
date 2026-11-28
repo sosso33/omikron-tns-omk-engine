@@ -122,6 +122,26 @@ int PlayState::setupSession() {
         dispW = settings.v.screenX;
         dispH = settings.v.screenY;
     }
+    // ...but a DEVICE WITH A SIZE OF ITS OWN (the Switch: 1280x720 handheld,
+    // 1920x1080 docked - `Frontend::deviceDisplay`) takes `[OMK] resolution`
+    // instead: a size holds the frame, `auto` (the default) follows the
+    // device, docked or not. `--res` still beats both. The save header is
+    // not asked: every save carries the size that ran, so it cannot tell a
+    // chosen size from the device's.
+    if (int dw = 0, dh = 0; !resFlag && front.deviceDisplay(dw, dh)) {
+        if (settings.resolutionW > 0) {
+            dispW = settings.resolutionW;
+            dispH = settings.resolutionH;
+            std::printf("display: %dx%d - [OMK] resolution holds it\n", dispW, dispH);
+        } else {
+            displayAuto = true;
+            displayAutoAsked = {dw, dh};
+            dispW = dw;
+            dispH = dh;
+            std::printf("display: %dx%d - %s, the device's own size\n", dispW, dispH,
+                        front.deviceDisplayLabel().c_str());
+        }
+    }
     // ...and the block carries the mode that RUNS, as `g_ScreenSize` does:
     // row 2 reads it back and a settings save writes it
     settings.v.screenX = dispW;

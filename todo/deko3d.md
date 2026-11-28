@@ -228,6 +228,70 @@ backend's own to follow (D3).
 * **D3 - the platform**: touch from libnx, docked 1920x1080 / handheld
   1280x720 (the swapchain remade on the operation mode), the posed bodies on
   the GPU (set 2), the depth tie baked.
+  * **THE DOCK, DONE 2026-11-28** (the reader's *"fais D3 et D5"*). The
+    frontend asks the device once a frame (`Frontend::displayModeSize`;
+    `SdlFrontend`'s, `__SWITCH__` only): libnx's operation mode, kept up to
+    date by `appletMainLoop` inside SDL's pump. On a change it asks for the
+    new mode's size (1920x1080 docked, 1280x720 handheld - the launch's
+    own, `switch_main.cpp`) through options row 2's door (`pendingDisplay`,
+    `playframe_input_parts.cpp`): the framebuffer, the interface's scale and
+    the GPU target remade between frames. A size set by hand (`--res` in
+    `args.txt`) is KEPT - the compositor scales it. On deko3d `gpuResize` ->
+    `DekoRenderer::resize`: the queue idle, then every image of the frame's
+    size and the swapchain destroyed and made again on the same `NWindow`
+    (`makeTargets` / `freeTargets`, split out of `init`; deko3d's own
+    examples answer a mode change the same way); the reflection's and the
+    post-pass's images made again at their next use; textures, geometry,
+    shaders kept; the swap interval carried over. The GLES build takes the
+    same door (its own `init` at the new size, SDL's window resized) - NOT
+    yet tried on the console.
+  * **THE READER'S REPORT (2026-11-28)**: docked, the OUTPUT went to 1080p
+    but the RENDER stayed 720p - and choosing a resolution in the sneak's
+    options after docking made the difference plain. The NRO played was
+    most likely the card's GLES `omk/omk.nro`, from before this work (the
+    bench that would have replaced it never started); and under GLES the
+    preset's x1.5 upscale draws a 1080p frame from 1280x720 by design
+    (`switch-port.md` "DOCKED"). Either way the size was the launch's.
+  * **ROW 2's `Auto` (the reader's ask, same day)**: *"in the graphics
+    options, default configuration, a 720p/1080p resolution that changes
+    with the mode"*. On a device with a size of its own
+    (`Frontend::deviceDisplay` - the Switch's, from the operation mode)
+    options row 2 lists `Auto (720p / 1080p)` first, then 1280x720,
+    1920x1080 and the 4:3 960x720. `Auto` is the DEFAULT and follows the
+    dock (the frame remade between frames, as above); a size chosen there
+    holds the frame. The choice goes to the config as `[OMK] resolution =
+    auto|WxH` - the save header's `+12`/`+14` cannot carry it, every save
+    there holds the size that RAN. `switch_main.cpp` no longer passes
+    `--res`, so the row's choice is what starts; `--res` in `args.txt`
+    still beats it. The `Auto` label has no size: `OptionsMenu` reads it as
+    0x0, which the host (`playframe_modes_parts.cpp`, row 2) takes as
+    "follow the device"; the block keeps the size that runs.
+    Tried on the console (handheld, `OMK_SWITCH_FAKE_DOCK=90`, Jaunpur's
+    canal, the card's `omk.ini`): deko3d and GLES both started `Auto` at
+    1280x720 and went to 1920x1080 at the flip (deko3d in 96 ms), the
+    frame-150 captures whole at 1920x1080 - GLES's world target remade by
+    the same door, its first resize on the console; with a config saying
+    `resolution = 1280x720` both held 1280x720 through the flip, 150 of
+    150 frames. The menu row itself, and a real dock, are the reader's to
+    try.
+  * **Tried without docking**: `OMK_SWITCH_FAKE_DOCK=N` takes the mode as
+    flipped from the Nth ask (one a frame) to the 2Nth. Jaunpur's canal (remaster,
+    water), N = 90: 1280x720 -> 1920x1080 in 91-103 ms, back in 157 ms; the
+    images heap 73.2 MB used at 1080p, 40.8 MB back at 720p (the 1080p
+    targets freed); 300 of 300 frames presented, the device closed clean.
+    Captures at 1080p (frame 150) and back at 720p (frame 300): the
+    picture whole, the water's reflection and the glow at the new size
+    (the glow 480x270). At 1080p on the HANDHELD clock the slot's fence
+    waited 42 ms against 22 at 720p (2.25x the pixels); docked the GPU
+    clocks ~2x - the real dock is the reader's to try.
+  * **Touch: LATER** (the reader's choice, 2026-11-28). What is known: the
+    original has no pointer - its mouse is buttons 12/13/14 (`Tir` /
+    `Vue première personne`) and motion that aims (`docs/UI.md`), both read
+    by `sdlfront.cpp`; under GLES SDL's own touch-to-mouse probably feeds
+    them (not tried); under deko3d SDL has no focus window and sends
+    nothing, so touch would be read from libnx (`hidGetTouchScreenStates`).
+  * The posed bodies on the GPU and the depth tie (`bakeDepthTie`) were
+    done before (D2 / the bodies entry above).
 * **D4a - THE REMASTER'S FIRST PART** (2026-11-27, the reader's *"Fais D4"*):
   the pack (`takesPack`, the codecs BC and ASTC: Maxwell samples both; a
   block file's levels copied as they are, every one under trilinear - the

@@ -313,6 +313,15 @@ struct Settings {
     // - so this is set by hand. French, as the shipped data is.
     std::string language = "fr";
     Source languageSource = Source::Default;
+    // `resolution = auto|WxH`: the frame's size on a device with one of its
+    // own (`Frontend::deviceDisplay` - the Switch: 1280x720 handheld,
+    // 1920x1080 docked). `auto`, the default, follows the device, docked or
+    // not; a size holds it. Written by options row 2 on such a device (its
+    // `Auto` entry or a size) - the save header's `+12`/`+14` cannot say
+    // it: every save there carries the size that RAN. Ignored elsewhere.
+    // 0x0 is `auto` (or unset).
+    int resolutionW = 0, resolutionH = 0;
+    Source resolutionSource = Source::Default;
 
     // ---- [Restored] - what the 1999 game PLANNED and never shipped ----------
     // Neither an enhancement (the original meant these) nor the remaster's

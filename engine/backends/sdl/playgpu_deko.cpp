@@ -26,6 +26,7 @@ void dekoTakeCounts(Renderer*, long out[6]);
 void dekoTakeCpu(Renderer*, double out[6]);
 bool dekoPresentOverlay(Renderer*, const Surface& s, const unsigned char* mask, const float fade[4], int vy, int vh);
 std::string dekoTakeLadder(Renderer*);
+bool dekoResize(Renderer*, int w, int h);
 }
 
 // THE DEVICE CLOSED AT THE PROGRAM'S END. hbloader loads the next program -
@@ -130,7 +131,11 @@ void PlayState::gpuOverlayDecision(const char*& keep) {
         keep = overlayWhy.c_str();
     }
 }
-void PlayState::gpuResize(int, int, bool&) {}   // the dock's two sizes: D3
+// THE DOCK's two sizes (D3) and options row 2: the swapchain and every
+// image of the frame's size remade between frames (`DekoRenderer::resize`)
+void PlayState::gpuResize(int nw, int nh, bool& ok) {
+    if (vkRen) ok = omk::dekoResize(vkRen, nw, nh);
+}
 
 bool PlayState::gpuDriverRow(std::vector<std::string>& drivers) {
     if (vkRen) { drivers.push_back(std::string("deko3d - ") + omk::dekoDeviceName(vkRen)); return true; }

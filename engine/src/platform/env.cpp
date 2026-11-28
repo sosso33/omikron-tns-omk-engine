@@ -147,6 +147,7 @@ constexpr const char* kSwitches[] = {
     "OMK_STREAM",               // GLES: the streamed upload on where it is off by default
     "OMK_SWAP_LEVELS",          // =1 the two reflecting floor levels swapped: the frame's from the second quarter (engine: floor levels)
     "OMK_SWIMTRACE",            // log: the swimmer's probes every tick
+    "OMK_SWITCH_FAKE_DOCK",     // =N Switch: the operation mode taken as flipped at frame N and back at 2N - the dock's resize tried without docking (todo/deko3d.md D3)
     "OMK_SYNC_SETS",            // A/B: a set loaded on the frame's own thread instead of a job
     "OMK_TEXTURE_MEMORY",       // =<bytes> GL1: the free texture memory to size the textures by (engine: gl1 backend)
     "OMK_TEXTURE_PACK",         // =<dir> run_vulkan / gles_probe: the texture pack (engine: texture pack)

@@ -55,6 +55,18 @@ int PlayState::inputPump() {
         // and the 3D target are remade at the new size, and the window follows
         // it (fullscreen keeps the desktop and scales). The Vulkan swapchain is
         // sized once, at start, so that backend takes it at the next start.
+        // Row 2's `Auto` asks through the same door when the device's own
+        // size changes - the Switch docked or taken out (`deviceDisplay`);
+        // once a change, so a size the GPU refused is not asked every frame.
+        if (int dw = 0, dh = 0; displayAuto && pendingDisplay.first <= 0 && front.deviceDisplay(dw, dh) &&
+            std::make_pair(dw, dh) != displayAutoAsked) {
+            displayAutoAsked = {dw, dh};
+            if (dw != dispW || dh != dispH) {
+                std::printf("display: the device's size is now %dx%d - %s follows it\n", dw, dh,
+                            front.deviceDisplayLabel().c_str());
+                pendingDisplay = {dw, dh};
+            }
+        }
         if (pendingDisplay.first > 0) {
             const auto [nw, nh] = pendingDisplay;
             pendingDisplay = {0, 0};
@@ -75,6 +87,8 @@ int PlayState::inputPump() {
                             "remade; --res %dx%d next time\n", nw, nh, nw, nh);
             } else {
                 dispW = nw; dispH = nh;
+                settings.v.screenX = dispW;   // the block carries the size that runs
+                settings.v.screenY = dispH;
                 fb = omk::Surface(dispW, dispH, 0);
                 comp.setDisplay(dispW, dispH);
                 applyTextScale(dispW, dispH);

@@ -336,6 +336,15 @@
 ; The menu's own "Langue des options OMK" row writes it. A copy of
 ; omk-menu.ini beside this file is read over the compiled texts.
 ;language = fr
+;
+; The FRAME'S SIZE on a device with one of its own - the Switch: 1280x720
+; handheld, 1920x1080 docked (`todo/deko3d.md` D3). auto (the default)
+; follows the device, so docking or taking the console out remakes the
+; frame at the new size; a size (1280x720, 1920x1080, 960x720) holds it.
+; Options row 2 writes it (its "Auto (720p / 1080p)" entry, or a size);
+; `--res` beats it. Ignored where the device has no size of its own: there
+; row 2 is the original's, kept by the save.
+;resolution = auto
 
 [Restored]
 ; What the 1999 game PLANNED and never shipped - neither an enhancement (the

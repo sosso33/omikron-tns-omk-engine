@@ -49,6 +49,10 @@ public:
     SDL_Window* active() const { return win_ ? win_ : gpuWin_; }
 
     bool resize(int w, int h) override;
+#if defined(__SWITCH__)
+    bool deviceDisplay(int& w, int& h) override;
+    std::string deviceDisplayLabel() const override { return "Auto (720p / 1080p)"; }
+#endif
 
     bool open(int w, int h, const std::string& title) override;
 

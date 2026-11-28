@@ -342,9 +342,21 @@ public:
     // the CPU instead).
     bool presentOverlay(const omk::Surface& s, const unsigned char* mask, const float fade[4], int vy, int vh);
     const char* device() const { return "Tegra X1 (deko3d)"; }
-    void setSwapInterval(int n) { if (swap_) dkSwapchainSetSwapInterval(swap_, n < 0 ? 0 : static_cast<uint32_t>(n)); }
+    void setSwapInterval(int n) {
+        swapInterval_ = n < 0 ? 0u : static_cast<uint32_t>(n);
+        if (swap_) dkSwapchainSetSwapInterval(swap_, swapInterval_);
+    }
+    // THE DOCK (D3): the frame's size changed between frames - every target
+    // of the frame's size and the swapchain remade, the textures, the
+    // geometry and the shaders kept
+    bool resize(int w, int h);
 
 private:
+    // the frame's own: the scene's colour and depth, the uploaded surface, the
+    // overlay planes, the upscale's two, the swapchain, the readback and the
+    // slots' stagings - made by `init`, remade by `resize`
+    bool makeTargets(int w, int h);
+    void freeTargets();
     static void geometryGone(void* self, const omk::Geometry* g);
     static void addCmdMem(void* user, DkCmdBuf cb, size_t minReq);
     bool loadShader(const char* name, DkShader& sh);
@@ -573,6 +585,7 @@ private:
     Alloc swapMem_[kSwapImages];
     DkImageView swapView_[kSwapImages]{};
     DkSwapchain swap_ = nullptr;
+    uint32_t swapInterval_ = 1;   // kept across `resize`'s new swapchain
 
     // ---- the frame's blocks
     Alloc pushUbo_, shadowUbo_, lightUbo_, poseBuf_, readBuf_;
@@ -800,6 +813,59 @@ bool DekoRenderer::init(int w, int h) {
         std::printf(filter_ >= 2 ? "deko3d: anisotropy %dx\n" : "deko3d: anisotropy %d ignored - it needs "
                     "trilinear filtering (a mip chain)\n", aniso_);
 
+    // v-sync, but not under the performance sweep: `OMK_PRESENT_IMMEDIATE`
+    // (the GLES window's rule, `playgpu_gles.cpp`)
+    swapInterval_ = omk::envFlag("OMK_PRESENT_IMMEDIATE") ? 0 : 1;
+    if (!makeTargets(w, h)) return false;
+
+    // the frame's blocks: written through the command list (`pushConstants`)
+    pushUbo_ = data_.alloc(alignUp(sizeof(Push) > sizeof(PresentPush) ? sizeof(Push) : sizeof(PresentPush), kUboAlign),
+                           kUboAlign);
+    shadowUbo_ = data_.alloc(alignUp(sizeof(ShadowUbo), kUboAlign), kUboAlign);
+    lightUbo_ = data_.alloc(alignUp(sizeof(LightUbo), kUboAlign), kUboAlign);
+    poseBuf_ = data_.alloc(256, kUboAlign);   // `scene.vert` declares it; a posed draw never comes (D3)
+    for (int k = 0; k < nSlots_; ++k) {
+        slots_[k].stamps = data_.alloc(16 * 16, 16);   // the timer's four, then the ladder's (`rung`)
+        slots_[k].pose = data_.alloc(kPoseBytes, kPoseAlign);   // none: the bodies posed on the CPU
+        if (!slots_[k].stamps) return false;
+        std::memset(slots_[k].stamps.cpu(), 0, slots_[k].stamps.size);
+    }
+    if (!pushUbo_ || !shadowUbo_ || !lightUbo_ || !poseBuf_) return false;
+    std::memset(poseBuf_.cpu(), 0, poseBuf_.size);
+
+    // the stand-ins: white for a material with no texture (`raster.cpp`
+    // leaves the texel at 255), black for a light map and a reflection, the
+    // flat normal
+    {
+        const unsigned char white[4] = {255, 255, 255, 255}, black[4] = {0, 0, 0, 0}, flat[4] = {128, 128, 255, 0};
+        struct S { DkImage* img; Alloc* mem; uint32_t slot; const unsigned char* px; };
+        const S ss[3] = {{&white_, &whiteMem_, kImgWhite, white}, {&black_, &blackMem_, kImgBlack, black},
+                         {&flat_, &flatMem_, kImgFlat, flat}};
+        dkCmdBufClear(upCb_);
+        dkCmdBufAddMemory(upCb_, upCmdMem_.mb, upCmdMem_.off, upCmdMem_.size);
+        upOpen_ = true;
+        for (const S& s : ss) {
+            if (!makeImage(*s.img, *s.mem, DkImageFormat_RGBA8_Unorm, 1, 1, 0)) return false;
+            Alloc st;
+            if (!stage(4, st)) return false;
+            std::memcpy(st.cpu(), s.px, 4);
+            DkImageView v;
+            dkImageViewDefaults(&v, s.img);
+            const DkCopyBuf src{st.gpu(), 0, 0};
+            const DkImageRect r{0, 0, 0, 1, 1, 1};
+            dkCmdBufCopyBufferToImage(upCb_, &src, &v, &r, 0);
+            writeDescriptor(s.slot, *s.img);
+        }
+        flushUploads();
+    }
+    // the pack's BLOCK FILES this GPU samples: Maxwell takes BC and ASTC both
+    omk::texturePack().setCodecs(omk::kCodecBc | omk::kCodecAstc);
+    std::printf("deko3d: up - %dx%d, %d swapchain images, %d frame(s) in flight, filter %s\n", w, h,
+                kSwapImages, nSlots_, filter_ ? "bilinear" : "nearest");
+    return true;
+}
+
+bool DekoRenderer::makeTargets(int w, int h) {
     // the targets: the scene's colour (read by the present pass and the
     // readback's copy) and depth-stencil, the uploaded surface, the swapchain
     // (no `Usage2DEngine`: the readback's copy is the copy engine's, and works
@@ -842,61 +908,72 @@ bool DekoRenderer::init(int w, int h) {
     dkSwapchainMakerDefaults(&sm, dev_, nwindowGetDefault(), swapPtrs, kSwapImages);
     swap_ = dkSwapchainCreate(&sm);
     if (!swap_) return false;
-    // v-sync, but not under the performance sweep: `OMK_PRESENT_IMMEDIATE`
-    // (the GLES window's rule, `playgpu_gles.cpp`)
-    dkSwapchainSetSwapInterval(swap_, omk::envFlag("OMK_PRESENT_IMMEDIATE") ? 0 : 1);
-
-    // the frame's blocks: written through the command list (`pushConstants`)
-    pushUbo_ = data_.alloc(alignUp(sizeof(Push) > sizeof(PresentPush) ? sizeof(Push) : sizeof(PresentPush), kUboAlign),
-                           kUboAlign);
-    shadowUbo_ = data_.alloc(alignUp(sizeof(ShadowUbo), kUboAlign), kUboAlign);
-    lightUbo_ = data_.alloc(alignUp(sizeof(LightUbo), kUboAlign), kUboAlign);
-    poseBuf_ = data_.alloc(256, kUboAlign);   // `scene.vert` declares it; a posed draw never comes (D3)
+    dkSwapchainSetSwapInterval(swap_, swapInterval_);
     readBuf_ = cached_.alloc(static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 4, 256);
+    if (!readBuf_) return false;
     for (int k = 0; k < nSlots_; ++k) {
         slots_[k].surfStage = data_.alloc(static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 4,
                                           DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
-        slots_[k].stamps = data_.alloc(16 * 16, 16);   // the timer's four, then the ladder's (`rung`)
         slots_[k].overStage = data_.alloc(static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 3,
                                           DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
-        if (!slots_[k].overStage) return false;
-        slots_[k].pose = data_.alloc(kPoseBytes, kPoseAlign);   // none: the bodies posed on the CPU
-        if (!slots_[k].surfStage || !slots_[k].stamps) return false;
-        std::memset(slots_[k].stamps.cpu(), 0, slots_[k].stamps.size);
-    }
-    if (!pushUbo_ || !shadowUbo_ || !lightUbo_ || !poseBuf_ || !readBuf_) return false;
-    std::memset(poseBuf_.cpu(), 0, poseBuf_.size);
-
-    // the stand-ins: white for a material with no texture (`raster.cpp`
-    // leaves the texel at 255), black for a light map and a reflection, the
-    // flat normal
-    {
-        const unsigned char white[4] = {255, 255, 255, 255}, black[4] = {0, 0, 0, 0}, flat[4] = {128, 128, 255, 0};
-        struct S { DkImage* img; Alloc* mem; uint32_t slot; const unsigned char* px; };
-        const S ss[3] = {{&white_, &whiteMem_, kImgWhite, white}, {&black_, &blackMem_, kImgBlack, black},
-                         {&flat_, &flatMem_, kImgFlat, flat}};
-        dkCmdBufClear(upCb_);
-        dkCmdBufAddMemory(upCb_, upCmdMem_.mb, upCmdMem_.off, upCmdMem_.size);
-        upOpen_ = true;
-        for (const S& s : ss) {
-            if (!makeImage(*s.img, *s.mem, DkImageFormat_RGBA8_Unorm, 1, 1, 0)) return false;
-            Alloc st;
-            if (!stage(4, st)) return false;
-            std::memcpy(st.cpu(), s.px, 4);
-            DkImageView v;
-            dkImageViewDefaults(&v, s.img);
-            const DkCopyBuf src{st.gpu(), 0, 0};
-            const DkImageRect r{0, 0, 0, 1, 1, 1};
-            dkCmdBufCopyBufferToImage(upCb_, &src, &v, &r, 0);
-            writeDescriptor(s.slot, *s.img);
-        }
-        flushUploads();
+        if (!slots_[k].surfStage || !slots_[k].overStage) return false;
     }
     fb_ = omk::Surface(w, h, 0);
-    // the pack's BLOCK FILES this GPU samples: Maxwell takes BC and ASTC both
-    omk::texturePack().setCodecs(omk::kCodecBc | omk::kCodecAstc);
-    std::printf("deko3d: up - %dx%d, %d swapchain images, %d frame(s) in flight, filter %s\n", w, h,
-                kSwapImages, nSlots_, filter_ ? "bilinear" : "nearest");
+    return true;
+}
+
+void DekoRenderer::freeTargets() {
+    if (swap_) dkSwapchainDestroy(swap_);
+    swap_ = nullptr;
+    for (Alloc* a : {&colourMem_, &depthMem_, &surfMem_, &overCMem_, &overMMem_, &easuMem_, &readImgMem_})
+        images_.free(*a);
+    for (Alloc& a : swapMem_) images_.free(a);
+    cached_.free(readBuf_);
+    for (int k = 0; k < nSlots_; ++k) {
+        data_.free(slots_[k].surfStage);
+        data_.free(slots_[k].overStage);
+    }
+    // the remaster's of the frame's size, made again at their first use:
+    // the reflection (`makeReflection`) and the post-pass (`makePost`)
+    images_.free(reflMem_);
+    reflMade_ = false;
+    reflLive_ = false;
+    images_.free(postSrcMem_);
+    images_.free(glowMem_[0]);
+    images_.free(glowMem_[1]);
+    postMade_ = false;
+}
+
+// THE DOCK (D3, `todo/deko3d.md`): the console docked or taken out mid-run
+// asks for the mode's size (1920x1080 / 1280x720). deko3d's own examples
+// answer a mode change the same way - the queue idle, the swapchain and the
+// frame's images destroyed and made at the new size on the same `NWindow`.
+// Between frames only (the frontend's resize point).
+bool DekoRenderer::resize(int w, int h) {
+    if (!dev_) return false;
+    if (w == w_ && h == h_) return true;
+    if (w < 1 || h < 1 || w > 1920 || h > 1080 || recording_ || inFrame_) {
+        std::printf("deko3d: a resize to %dx%d refused (%s)\n", w, h,
+                    recording_ || inFrame_ ? "inside a frame" : "past the console's 1920x1080");
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    dkQueueWaitIdle(queue_);
+    freeTargets();
+    const int ow = w_, oh = h_;
+    w_ = w; h_ = h;
+    if (!makeTargets(w, h)) {
+        std::printf("deko3d: the targets at %dx%d could not be made - back to %dx%d\n", w, h, ow, oh);
+        freeTargets();
+        w_ = ow; h_ = oh;
+        if (!makeTargets(ow, oh)) std::printf("deko3d: ...and not at %dx%d either\n", ow, oh);
+        return false;
+    }
+    std::printf("deko3d: resized %dx%d -> %dx%d in %.1f ms (the swapchain and the frame's images remade; "
+                "the images heap %llu of %llu KB)\n", ow, oh, w, h,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                static_cast<unsigned long long>(images_.used() >> 10),
+                static_cast<unsigned long long>(images_.total() >> 10));
     return true;
 }
 
@@ -2376,6 +2453,7 @@ bool dekoPresentSurface(Renderer* r, const Surface& s) {
 }
 const char* dekoDeviceName(Renderer* r) { return static_cast<DekoRenderer*>(r)->device(); }
 void dekoSetSwapInterval(Renderer* r, int n) { static_cast<DekoRenderer*>(r)->setSwapInterval(n); }
+bool dekoResize(Renderer* r, int w, int h) { return static_cast<DekoRenderer*>(r)->resize(w, h); }
 bool dekoPresentOverlay(Renderer* r, const Surface& s, const unsigned char* mask, const float fade[4], int vy, int vh) {
     return static_cast<DekoRenderer*>(r)->presentOverlay(s, mask, fade, vy, vh);
 }

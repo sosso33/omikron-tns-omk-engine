@@ -42,10 +42,13 @@
 // performance sweep's plan alone, and any other is the game's, after
 // args.txt's.
 //
-// The frame is the mode's own: 1280x720 handheld, 1920x1080 docked, taken at
-// launch (a dock change mid-run is step S4). The 3D keeps its horizontal FOV;
-// the 640x480 interface is stretched by the engine's own I2D scaling, as on
-// the Vita; `--res 960x720` in args.txt gives the 4:3 frame back.
+// The frame is the mode's own: 1280x720 handheld, 1920x1080 docked - options
+// row 2's `Auto`, the default, which follows a dock change mid-run
+// (`SdlFrontend::deviceDisplay`, `[OMK] resolution`, `todo/deko3d.md` D3);
+// a size chosen there holds. No `--res` is passed here, so the row's choice
+// is what starts. The 3D keeps its horizontal FOV; the 640x480 interface is
+// stretched by the engine's own I2D scaling, as on the Vita; `--res 960x720`
+// in args.txt still beats the row.
 #include <switch.h>
 
 #include <arpa/inet.h>
@@ -361,7 +364,6 @@ int main(int argc, char** argv) {
     const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
     GameArgs game;
     game.args = {"omk-play", kRoot, kTables, "--saves", kSaves,
-                 "--res", docked ? "1920x1080" : "1280x720",
                  // always named: read when it is there, and where OMK's options menu writes
                  "--config", kIni};
     if (std::ifstream extra{kExtra}) {
