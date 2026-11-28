@@ -446,6 +446,12 @@ private:
     bool ladder_ = false;
     double rungSum_[8] = {};
     double easuSum_ = 0.0;   // rung 5 -> 7, EASU's alone (a frame with the upscale)
+    // the scene's rung split (D5's question - where the remaster's GPU time
+    // goes): rung 8 after the reflection's pass, rung 9 before the
+    // post-pass; the reflection 2 -> 8, the frame's own draws 8 (or 2) -> 9,
+    // the post-pass 9 -> 3
+    double reflSum_ = 0.0, mainSum_ = 0.0, postSum_ = 0.0;
+    long reflFrames_ = 0;
     long easuFrames_ = 0;
     long rungFrames_ = 0;
 
@@ -1040,6 +1046,16 @@ std::string DekoRenderer::takeLadder() {
         std::snprintf(b, sizeof b, " (of it EASU %.2f)", easuSum_ / static_cast<double>(easuFrames_));
         out += b;
     }
+    {
+        const double n = static_cast<double>(rungFrames_);
+        char c[160];
+        std::snprintf(c, sizeof c, "; the scene: reflection %.2f (%ld of %ld frames), the frame's draws %.2f, "
+                      "post-pass %.2f", reflFrames_ ? reflSum_ / static_cast<double>(reflFrames_) : 0.0,
+                      reflFrames_, static_cast<long>(rungFrames_), mainSum_ / n, postSum_ / n);
+        out += c;
+    }
+    reflSum_ = mainSum_ = postSum_ = 0.0;
+    reflFrames_ = 0;
     for (double& v : rungSum_) v = 0.0;
     rungFrames_ = 0;
     easuSum_ = 0.0;
@@ -1069,6 +1085,20 @@ void DekoRenderer::readStamps() {
         if (sl.rungs & 0x80u) {
             const std::uint64_t te = q[2 * (4 + 7) + 1];
             if (te >= t[5]) { easuSum_ += static_cast<double>(dkTimestampToNs(te - t[5])) / 1e6; ++easuFrames_; }
+        }
+        const auto ms = [](std::uint64_t a, std::uint64_t b) {
+            return b >= a ? static_cast<double>(dkTimestampToNs(b - a)) / 1e6 : 0.0; };
+        if (sl.rungs & 0x200u) {
+            const std::uint64_t t9 = q[2 * (4 + 9) + 1];
+            std::uint64_t from = t[2];
+            if (sl.rungs & 0x100u) {
+                const std::uint64_t t8 = q[2 * (4 + 8) + 1];
+                reflSum_ += ms(t[2], t8);
+                ++reflFrames_;
+                from = t8;
+            }
+            mainSum_ += ms(from, t9);
+            postSum_ += ms(t9, t[3]);
         }
     }
     sl.rungs = 0;
@@ -1647,6 +1677,7 @@ void DekoRenderer::end() {
     shadowLive_ = false;   // the next frame's shadow pass sets it again
     inFrame_ = false;
     reflLive_ = false;
+    rung(9);
     if (postNow_) recordPost();
     rung(3);
     stamp(1);
@@ -2037,6 +2068,7 @@ bool DekoRenderer::drawWaterScene(const omk::View& v, const omk::View& refl, std
     reflectingNow_ = false;
     // its writes done before the frame's fragments read it
     dkCmdBufBarrier(cb_, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    rung(8);
     reflLive_ = true;
     // 2. THE FRAME, the water's own draws (and the floors') adding it
     begin(v);

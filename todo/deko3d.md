@@ -448,6 +448,78 @@ backend's own to follow (D3).
   Vulkan deferred). Each measured against GLES on the console with `--bench`.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
+  * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side
+    run of the two NROs of `c9ec9f2` on the console (handheld, the card's
+    `omk.ini` for both: upscale 1.00, anisotropy 16, trilinear, bloom 1.6,
+    water 0.6, floors 1, reflections 2), `--bench ...:90:240`,
+    `OMK_BENCH_STEPS=original|remaster`; work median / GPU ms:
+
+    | place | GLES original | deko3d original | GLES remaster | deko3d remaster |
+    |---|---|---|---|---|
+    | Anekbah street | 11.3 / 5.4 | 8.4 / 7.5 | 16.6 / 9.1 | 18.7 / 18.4 |
+    | Jaunpur canal | 16.6 / 8.4 | 9.5 / 9.4 | 33.3 / 17.1 | 34.8 / 35.0 |
+    | Qalisar neon street | 16.6 / 7.1 | 8.4 / 8.3 | 16.7 / 13.7 | 25.1 / 24.7 |
+    | Qalisar raised walkway | 10.7 / 5.4 | 8.7 / 8.5 | 16.7 / 13.3 | 28.2 / 27.9 |
+
+    GLES's work sits on 16.6 / 33.3 although its log says "v-sync off"
+    (Mesa's swap still waits on the refresh, it seems) - its GPU column
+    is the comparison, and it agrees with the work: a 9 ms GPU frame
+    lands on 16.6, a 17 ms one on 33.3. deko3d's GPU time is HIGHER on
+    every row: by 1-3 ms in the original, about TWICE in the remaster.
+    The pictures (`OMK_BENCH_SHOTS`, step 2 at Qalisar) are the same
+    frame but for the walkers. So the earlier "GLES 53.5 ms" (D4d) was
+    an old sweep's figure under other settings (mapped shadows, the
+    preset's x1.5), not this GLES - deko3d had never been put beside the
+    GLES of today. **D5 waits**: the default stays GLES until deko3d's
+    remaster is found out (the suspicion from D4b: `uam`'s TGSI code for
+    the same GLSL against Mesa's NIR - its ladder, rung by rung, against
+    GLES's own timer per pass, is the next measurement).
+  * **WHERE deko3d's REMASTER TIME GOES, 2026-11-28 - THE SCENE'S
+    FRAGMENT SHADER.** The same two NROs, the same ini, the per-effect
+    steps (`OMK_BENCH_STEPS=original|remaster|remaster, <key> off|...|
+    remaster, every effect off (the pack alone)|anisotropy off|bilinear,
+    not trilinear`), deko3d with `OMK_DEKO_LADDER=1` and two new rungs
+    (8: the reflection's end, 9: the post-pass's start - the ladder's line
+    now ends "the scene: reflection X (n of N frames), the frame's draws
+    Y, post-pass Z"). GPU ms, GLES -> deko3d:
+
+    | place | original | remaster | the pack alone (every effect off) |
+    |---|---|---|---|
+    | Anekbah street | 5.4 -> 7.2 | 9.1 -> 18.4 | 8.3 -> 17.6 |
+    | Jaunpur canal | 8.4 -> 9.4 | 17.1 -> 35.0 | 10.7 -> 22.4 |
+    | Qalisar raised walkway | 5.4 -> 8.5 | 13.3 -> 27.9 | 7.8 -> 17.8 |
+
+    * NOT the effects: with every one off deko3d is still ~2.3x GLES, and
+      each effect costs about twice its GLES price (the canal's water
+      4.7 -> 10.9 ms, the walkway's floors 4.2 -> 8.9).
+    * NOT the textures: both read the pack's same BC7/BC4 files (GLES:
+      "1255 colours read as blocks"); on deko3d anisotropy off and
+      bilinear change nothing (27.9 -> 28.4 / 28.9), where GLES's bilinear
+      costs it 1.7 ms - deko3d is not sampling-bound.
+    * NOT MSAA: GLES refuses it on the Switch ("8x MSAA refused"), and
+      deko3d has none yet (`gpuRetarget` is a stub).
+    * NOT the per-run push constants: `OMK_DEKO_PROBE=4` (one push a
+      draw) leaves the walkway's remaster at 27.8.
+    * **IT IS the fragment shader**: `OMK_DEKO_PROBE=1` (`fsq.frag` for
+      every scene draw) takes the walkway's remaster from 27.9 to 10.9 ms
+      - the frame's draws 13.5 -> 1.8, the reflection 7.8 -> 2.2 - and
+      the original from 8.5 to 4.4. The module is Vulkan's whole
+      `scene.frag`: **49 registers and 25.9 KB of code**
+      (`scene.frag.dksh`'s program header: `num_gprs` 0x31, code 0x6500),
+      against `scene_orig`'s 9 registers and 1.5 KB. `frameOrig_` needs no
+      mapped shadow and no mist, so in the remaster (shadows 1, the
+      preset's mist 0.5) nearly every draw runs the whole module - its
+      per-pixel loop over up to 64 lights (`litColour`), the 3x3 PCF,
+      wet, ripples, streaks, veil, dust - where GLES lights per VERTEX
+      (8 lights at most, `kVertexLights`) and links lighter programs per
+      feature (`remasterSources`).
+    * Also found: the present pass is 2.7-2.9 ms a frame on deko3d (the
+      565 dither in integers, `present.frag`), where GLES's is 0.0.
+    * **The remedy, next:** variants of `scene.frag` for deko3d, picked
+      per draw from what the draw and the frame ask (the per-pixel lights
+      only where the draw is lit per pixel, the PCF only with a mapped
+      shadow, the wet/mist/veil blocks only when on) - Vulkan's modules
+      untouched. Then the present pass.
 
 ## Traps
 
