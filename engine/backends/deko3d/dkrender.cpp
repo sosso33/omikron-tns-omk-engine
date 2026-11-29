@@ -242,6 +242,9 @@ public:
 
     bool init(int w, int h) override;
     void setTextures(std::span<const omk::Texture> t) override { poolTextures(t); }
+    void setPreloadTextures(std::span<const omk::Texture> t) override;
+    bool keepsPreload() const override { return true; }
+    int preloadStep(int budget) override;
     void begin(const omk::View& v) override;
     void submit(const omk::Draw& d) override;
     void end() override;
@@ -274,6 +277,7 @@ public:
         filter_ = filter < 1 ? 0 : filter < 2 ? 1 : 2;
         aniso_ = aniso < 1 ? 1 : aniso > 16 ? 16 : aniso;
         if (!dev_) return true;
+        setPreloadTextures({});   // the preloaded ones unpinned too (GLES's)
         poolTextures({});
         // the samplers rewritten with no frame in flight reading them
         dkQueueWaitIdle(queue_);
@@ -426,7 +430,15 @@ private:
     void writeCorners(const omk::Geometry& g, Alloc& mem, const std::vector<std::uint32_t>* only);
     void poolTextures(std::span<const omk::Texture> t);
     bool stage(uint32_t bytes, Alloc& out);
-    void flushUploads();
+    // `wait` false (the PRELOAD's, mid-game): the uploads sent behind a fence
+    // and not waited for - the queue keeps them before the next frame's
+    // draws; their staging is reused only once the fence says (`upSettle`).
+    // Waiting for the queue there waited for the frame in flight: ~20 ms a
+    // preload step on the console (2026-11-29)
+    void flushUploads(bool wait = true);
+    void upSettle();
+    DkFence upFence_{};
+    bool upInFlight_ = false;
     // `over`: the overlay's fade - its planes already staged in the slot - to
     // lay over the present's picture; nullptr for none
     bool runPresent(uint32_t imgSlot, int vy, int vh, bool raw, const float* over = nullptr);
@@ -742,10 +754,21 @@ private:
     struct Uploaded {
         omk::PixelBuffer idx, pal;   // the storage held, so its address cannot come back as another texture's
         bool used = false;
+        bool pinned = false;         // a preloaded set's (`setPreloadTextures`): kept while listed
         std::unique_ptr<DTex> t;     // a DkImageView points at its DkImage: it must not move
     };
     using Key = std::tuple<const std::uint8_t*, const std::uint8_t*, int, int>;
+    static Key keyOf(const omk::Texture& x) { return Key{x.idx.data(), x.pal.data(), x.width, x.height}; }
     std::map<Key, Uploaded> uploaded_;
+    // ONE TEXTURE onto the device - the pack's block file, else its RGBA
+    // replacement, else the shipped texture - for the pool and the preload;
+    // the counts the pool's line says
+    Uploaded uploadOne(const omk::Texture& x, const omk::PackImage* rep, int& fresh, int& blocks, int& lit);
+    // THE PRELOAD RADIUS (`Renderer::setPreloadTextures`, GLES's and Vulkan's
+    // way): a prepared set's textures PINNED - the pool's eviction spares them
+    // while listed, so a set arriving finds them on the device; those not
+    // there yet wait here for `preloadStep`
+    std::vector<omk::Texture> preQueue_;
     std::vector<uint32_t> texSlot_;   // the pool's index -> its image descriptor
     Alloc ring_;
     uint32_t ringAt_ = 0;
@@ -2279,6 +2302,7 @@ bool DekoRenderer::presentOverlay(const omk::Surface& s, const unsigned char* ma
 // ---- THE TEXTURE POOL -----------------------------------------------------
 
 bool DekoRenderer::stage(uint32_t bytes, Alloc& out) {
+    upSettle();   // a preload's uploads still read their staging: done by now, as a rule
     const uint32_t need = alignUp(bytes, DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
     if (need > ring_.size) {   // past the ring: its own staging, freed after the flush
         out = data_.alloc(need, DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
@@ -2300,13 +2324,33 @@ bool DekoRenderer::stage(uint32_t bytes, Alloc& out) {
     return true;
 }
 
-void DekoRenderer::flushUploads() {
+void DekoRenderer::upSettle() {
+    if (!upInFlight_) return;
+    if (dkFenceWait(&upFence_, kFenceTimeoutNs) != DkResult_Success)
+        std::printf("deko3d: a preload's uploads not done in %lld ms\n",
+                    static_cast<long long>(kFenceTimeoutNs / 1000000));
+    upInFlight_ = false;
+    ringAt_ = 0;
+    for (Alloc& a : upOwn_) data_.free(a);
+    upOwn_.clear();
+}
+
+void DekoRenderer::flushUploads(bool wait) {
     if (!upOpen_) return;
     // the copies done and the texture cache dropped before any draw samples them
     dkCmdBufBarrier(upCb_, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+    if (!wait) {
+        dkCmdBufSignalFence(upCb_, &upFence_, true);
+        dkQueueSubmitCommands(queue_, dkCmdBufFinishList(upCb_));
+        dkQueueFlush(queue_);
+        upInFlight_ = true;
+        upOpen_ = false;
+        return;   // the ring and the staging kept until `upSettle`
+    }
     dkQueueSubmitCommands(queue_, dkCmdBufFinishList(upCb_));
     dkQueueWaitIdle(queue_);
     markIdle();
+    upInFlight_ = false;   // (the queue's idle covers a preload's too)
     upOpen_ = false;
     ringAt_ = 0;
     for (Alloc& a : upOwn_) data_.free(a);
@@ -2739,14 +2783,13 @@ void DekoRenderer::poolTextures(std::span<const omk::Texture> t) {
     // THE POOL, UPLOADED ONLY WHERE IT IS NEW (Vulkan's rule): a texture
     // already on the device - the same pixel storage, palette and size - keeps
     // its image; what no slot of the new pool uses is released, after a wait
-    const auto keyOf = [](const omk::Texture& x) { return Key{x.idx.data(), x.pal.data(), x.width, x.height}; };
     for (auto& [key, u] : uploaded_) u.used = false;
     for (const auto& x : t)
         if (x.hasPixels())
             if (auto hit = uploaded_.find(keyOf(x)); hit != uploaded_.end()) hit->second.used = true;
     bool waited = false;
     for (auto it = uploaded_.begin(); it != uploaded_.end();) {
-        if (it->second.used) { ++it; continue; }
+        if (it->second.used || it->second.pinned) { ++it; continue; }   // a preloaded set's kept
         if (!waited) { dkQueueWaitIdle(queue_); markIdle(); waited = true; }
         images_.free(it->second.t->mem);
         if (it->second.t->slot >= kImgFirst) freeSlots_.push_back(it->second.t->slot);
@@ -2778,47 +2821,9 @@ void DekoRenderer::poolTextures(std::span<const omk::Texture> t) {
         if (!x.hasPixels()) continue;
         auto hit = uploaded_.find(keyOf(x));
         if (hit == uploaded_.end()) {
-            Uploaded u;
-            u.idx = x.idx; u.pal = x.pal; u.used = true;
-            u.t = std::make_unique<DTex>();
             const bool hasRep = pack.shown() && i < reps.size() && reps[i].ok;
-            if (hasRep && !reps[i].colourZ.empty() && uploadBlocks(reps[i].colourZ, *u.t)) {
-                // the pack's BLOCK file, its levels as they are (BC7 / ASTC)
-                u.t->packed = true;
-                u.t->su = static_cast<float>(reps[i].w) / static_cast<float>(x.width);
-                u.t->sv = static_cast<float>(reps[i].h) / static_cast<float>(x.height);
-                ++blocks; ++fresh; ++packed;
-                lit += uploadLightMap(reps[i], *u.t) ? 1 : 0;
-                hit = uploaded_.emplace(keyOf(x), std::move(u)).first;
-                texSlot_[i] = hit->second.t->slot;
-                texOf_[i] = hit->second.t.get();
-                continue;
-            }
-            // ...else the pack's RGBA replacement, or the shipped texture
-            const bool rgbaRep = hasRep && reps[i].colourZ.empty() && !reps[i].rgba.empty();
-            const int tw = rgbaRep ? reps[i].w : x.width, th = rgbaRep ? reps[i].h : x.height;
-            Alloc st;
-            const uint32_t bytes = static_cast<uint32_t>(tw) * static_cast<uint32_t>(th) * 4;
-            if (makeImage(u.t->img, u.t->mem, DkImageFormat_RGBA8_Unorm, tw, th, 0) && stage(bytes, st)) {
-                if (rgbaRep) {
-                    std::memcpy(st.cpu(), reps[i].rgba.data(), std::min<std::size_t>(bytes, reps[i].rgba.size()));
-                    u.t->packed = true;
-                    u.t->su = static_cast<float>(tw) / static_cast<float>(x.width);
-                    u.t->sv = static_cast<float>(th) / static_cast<float>(x.height);
-                } else {
-                    // alpha the COLOUR KEY: 0 where the texel is black - the cutout's discard
-                    x.toRgbaKeyed(static_cast<std::uint8_t*>(st.cpu()));
-                }
-                DkImageView v;
-                dkImageViewDefaults(&v, &u.t->img);
-                const DkCopyBuf src{st.gpu(), 0, 0};
-                const DkImageRect r{0, 0, 0, static_cast<uint32_t>(tw), static_cast<uint32_t>(th), 1};
-                dkCmdBufCopyBufferToImage(upCb_, &src, &v, &r, 0);
-                u.t->slot = takeSlot();
-                if (u.t->slot != kImgWhite) writeDescriptor(u.t->slot, u.t->img);
-                ++fresh;
-            }
-            if (hasRep) lit += uploadLightMap(reps[i], *u.t) ? 1 : 0;
+            Uploaded u = uploadOne(x, hasRep ? &reps[i] : nullptr, fresh, blocks, lit);
+            u.used = true;
             hit = uploaded_.emplace(keyOf(x), std::move(u)).first;
         }
         texSlot_[i] = hit->second.t->slot;
@@ -2836,6 +2841,108 @@ void DekoRenderer::poolTextures(std::span<const omk::Texture> t) {
                     "%llu KB\n", fresh, t.size(), blocks, packed, lit, decodeMs, uploadMs,
                     static_cast<unsigned long long>(images_.used() >> 10),
                     static_cast<unsigned long long>(images_.total() >> 10));
+}
+
+// ONE TEXTURE onto the device (the pool's and the preload's): the pack's
+// BLOCK file, its levels as they are (BC7 / ASTC); else the pack's RGBA
+// replacement, or the shipped texture with the colour key in its alpha; and
+// the pack's light map beside it. The copy is recorded on the uploads' list,
+// sent by `flushUploads`
+DekoRenderer::Uploaded DekoRenderer::uploadOne(const omk::Texture& x, const omk::PackImage* rep, int& fresh,
+                                               int& blocks, int& lit) {
+    Uploaded u;
+    u.idx = x.idx; u.pal = x.pal;
+    u.t = std::make_unique<DTex>();
+    const bool hasRep = rep && rep->ok;
+    if (hasRep && !rep->colourZ.empty() && uploadBlocks(rep->colourZ, *u.t)) {
+        u.t->packed = true;
+        u.t->su = static_cast<float>(rep->w) / static_cast<float>(x.width);
+        u.t->sv = static_cast<float>(rep->h) / static_cast<float>(x.height);
+        ++blocks; ++fresh;
+        lit += uploadLightMap(*rep, *u.t) ? 1 : 0;
+        return u;
+    }
+    const bool rgbaRep = hasRep && rep->colourZ.empty() && !rep->rgba.empty();
+    const int tw = rgbaRep ? rep->w : x.width, th = rgbaRep ? rep->h : x.height;
+    Alloc st;
+    const uint32_t bytes = static_cast<uint32_t>(tw) * static_cast<uint32_t>(th) * 4;
+    if (makeImage(u.t->img, u.t->mem, DkImageFormat_RGBA8_Unorm, tw, th, 0) && stage(bytes, st)) {
+        if (rgbaRep) {
+            std::memcpy(st.cpu(), rep->rgba.data(), std::min<std::size_t>(bytes, rep->rgba.size()));
+            u.t->packed = true;
+            u.t->su = static_cast<float>(tw) / static_cast<float>(x.width);
+            u.t->sv = static_cast<float>(th) / static_cast<float>(x.height);
+        } else {
+            // alpha the COLOUR KEY: 0 where the texel is black - the cutout's discard
+            x.toRgbaKeyed(static_cast<std::uint8_t*>(st.cpu()));
+        }
+        DkImageView v;
+        dkImageViewDefaults(&v, &u.t->img);
+        const DkCopyBuf src{st.gpu(), 0, 0};
+        const DkImageRect r{0, 0, 0, static_cast<uint32_t>(tw), static_cast<uint32_t>(th), 1};
+        dkCmdBufCopyBufferToImage(upCb_, &src, &v, &r, 0);
+        u.t->slot = takeSlot();
+        if (u.t->slot != kImgWhite) writeDescriptor(u.t->slot, u.t->img);
+        ++fresh;
+    }
+    if (hasRep) lit += uploadLightMap(*rep, *u.t) ? 1 : 0;
+    return u;
+}
+
+// THE PRELOAD RADIUS (`Renderer::setPreloadTextures`, `todo/remaster.md`,
+// GLES's and Vulkan's): a prepared set's textures pinned where they are on
+// the device already, queued for `preloadStep` where not. A new list
+// replaces the old; what drops off it goes at the next pool's eviction
+void DekoRenderer::setPreloadTextures(std::span<const omk::Texture> t) {
+    for (auto& [key, u] : uploaded_) u.pinned = false;
+    preQueue_.clear();
+    for (const auto& x : t) {
+        if (!x.hasPixels()) continue;
+        if (auto hit = uploaded_.find(keyOf(x)); hit != uploaded_.end()) hit->second.pinned = true;
+        else preQueue_.push_back(x);   // shares its pixel buffers: the key stays
+    }
+}
+
+// up to `budget` of the waiting textures uploaded and pinned (the pack's
+// replacements decoded first - most of them parked by the set's load, on
+// its thread); -> how many still wait
+int DekoRenderer::preloadStep(int budget) {
+    if (!dev_ || preQueue_.empty() || budget <= 0) return static_cast<int>(preQueue_.size());
+    using clk = std::chrono::steady_clock;
+    const auto t0 = clk::now();
+    const std::size_t n = std::min(preQueue_.size(), static_cast<std::size_t>(budget));
+    std::vector<omk::Texture> now(preQueue_.end() - static_cast<std::ptrdiff_t>(n), preQueue_.end());
+    preQueue_.resize(preQueue_.size() - n);
+    const omk::TexturePack& pack = omk::texturePack();
+    std::vector<omk::PackImage> reps;
+    long prepared = 0;
+    if (pack.shown()) {
+        std::vector<const omk::Texture*> ts;
+        for (const auto& x : now) ts.push_back(uploaded_.count(keyOf(x)) ? nullptr : &x);
+        const std::size_t taken0 = pack.parkedTaken();
+        reps = pack.replacements(ts);
+        prepared = static_cast<long>(pack.parkedTaken() - taken0);
+    }
+    const auto t1 = clk::now();
+    int fresh = 0, blocks = 0, lit = 0;
+    for (std::size_t i = 0; i < now.size(); ++i) {
+        if (auto hit = uploaded_.find(keyOf(now[i])); hit != uploaded_.end()) { hit->second.pinned = true; continue; }
+        const bool hasRep = pack.shown() && i < reps.size() && reps[i].ok;
+        Uploaded u = uploadOne(now[i], hasRep ? &reps[i] : nullptr, fresh, blocks, lit);
+        u.pinned = true;
+        uploaded_.emplace(keyOf(now[i]), std::move(u));
+    }
+    flushUploads(false);   // behind a fence: the frame in flight not waited for
+    const double decodeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double uploadMs = std::chrono::duration<double, std::milli>(clk::now() - t1).count();
+    if (fresh > 0)
+        std::printf("deko3d: preload - %d textures uploaded ahead (%d from block files, %d light maps), read and "
+                    "decode %.1f ms, uploads %.1f ms; %zu still to come\n", fresh, blocks, lit, decodeMs, uploadMs,
+                    preQueue_.size());
+    omk::event("texpack.preload", {{"backend", "deko3d"}, {"fresh", fresh}, {"prepared", prepared},
+                                   {"decodeMs", decodeMs}, {"uploadMs", uploadMs},
+                                   {"waiting", static_cast<long>(preQueue_.size())}});
+    return static_cast<int>(preQueue_.size());
 }
 
 }  // namespace

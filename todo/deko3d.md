@@ -595,6 +595,24 @@ backend's own to follow (D3).
       Anekbah x1.5 inside the band (25 ms).
     * Open: docked (768 MHz) not measured; the factor's change shows as a
       step in sharpness, not judged in play yet.
+* **THE REMASTER'S MISSING THREE, 2026-11-29** (the reader: "porte les
+  trois dans cet ordre" - the renderer overrides Vulkan has and deko3d does
+  not: the preload's, the ambient occlusion, the relief; MSAA and the
+  supersample are enhancements, left).
+  * **1. THE PRELOAD - DONE.** `setPreloadTextures` / `preloadStep` /
+    `keepsPreload`, GLES's way: a prepared set's textures pinned where they
+    are on the device (`Uploaded::pinned`, the pool's eviction spares
+    them), the rest queued and uploaded a few a frame; one texture's upload
+    (`uploadOne`) shared with the pool. On the console, the walk of
+    `engine: preload` (Anekbah's street into ARESTO, `--stand
+    6411,0,450,90 --hold 0*120,k200*160`): ARESTO's 7 uploaded ahead (3, 3,
+    1), "taken - prepared ahead", and on arrival no "7 new" (the run
+    without the preload uploads them there). The first cut's steps cost
+    **~20 ms** of the frame each: `flushUploads` waited for the QUEUE, i.e.
+    for the frame in flight. Now a preload's uploads go behind a fence
+    (`flushUploads(false)`), their staging reused once it is passed
+    (`upSettle`, at the next `stage`) - **0.6 ms** a step; the pool's loads
+    still wait, as before.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side
