@@ -564,6 +564,38 @@ backend's own to follow (D3).
     * **Still above GLES everywhere** - the present pass's constant 2.7
       ms (GLES 0.0) is most of what is left in the original and a third
       of the gap in the remaster; it is next. D5's gate is not met.
+  * **THE PRESENT PASS IN FLOATS, 2026-11-29 - 2.70 -> 1.14 ms.**
+    `OMK_DEKO_PRESENT_PROBE` (1 `fsq.frag`, black and nothing read; 2 the
+    dither off; 3 no draw; 4 the integer module; 9 cycles 0, 4, 2, 1 at
+    240 presents each, so one run reads them side by side) on the walkway
+    with the ladder, GPU ms of the "present draw" rung:
+
+    | the present | integer `present.frag` | `present_float` |
+    |---|---|---|
+    | as played (dither on) | 2.70 | **1.14** |
+    | the dither off | 1.81 | 0.75 |
+    | `fsq.frag` (filling the image alone) | 0.22 | 0.22 |
+    | no draw | 0.01 | - |
+
+    So filling a 720p image costs 0.22 ms; the rest was the integer
+    arithmetic - int<->float conversions and multiplies, slow on the
+    Tegra's Maxwell - in 26 registers and 3.5 KB. `present.frag`'s
+    OMK_PRESENT_FLOAT (`present_float.dksh`, 7 registers, 1 KB) is the
+    frame's common case - no upscale, not `raw` - in single-precision
+    floats, the same bytes: an exhaustive comparison against the integer
+    path, every byte at every Bayer cell with the dither on and off,
+    16384 cases, 0 differ (and 124 differ with trunc mutated to floor, so
+    it can fail). The bench's shots go through `readback` (`raw`, the
+    integer module), so they cannot compare this module on the console -
+    the exhaustive table is the proof. Vulkan's SPIR-V is byte-identical
+    (glslc -O, plain and OMK_RCAS_LITE, against HEAD). The upscale keeps
+    `present_lite` / `present`, `raw` keeps `present`.
+  * A reader's report, 2026-11-29: "the options always show OpenGL as the
+    graphics API, even on the deko3d build" (the sneak's options). Run on
+    the console, the deko3d NRO's video page reads `[Accélération 3D|deko3d
+    - Tegra X1 (deko3d)]` (start menu, `--keys 0,0xD0,0xD0,0x1C,0x1C`, a
+    private `--saves`); the reader then said they had probably launched the
+    GLES NRO. Both builds share one name in hbmenu ("OMK").
 
 ## Traps
 

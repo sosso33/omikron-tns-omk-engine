@@ -531,7 +531,7 @@ private:
     bool dirty_ = false;            // a scene ended that `readback` has not read
 
     // ---- the shaders (Vulkan's, `dkshaders.py`)
-    DkShader shVert_{}, shFrag_{}, shFragCut_{}, shFsq_{}, shPresent_{}, shFsqFrag_{};
+    DkShader shVert_{}, shFrag_{}, shFragCut_{}, shFsq_{}, shPresent_{}, shFsqFrag_{}, shPresentFloat_{};
     // THE ORIGINAL'S MODULES (`scene.frag` -DOMK_ORIGINAL, and its cutout's):
     // the game's own shading alone, for a draw that asks nothing of the
     // remaster in a frame that asks nothing of it (`submit`'s variant 0) -
@@ -560,6 +560,7 @@ private:
     // draw at all (the frame's fixed cost), 7 probe 3 without the per-draw
     // texture bind and state changes. 0 the frame as it is.
     int probe_ = 0;
+    long presentNo_ = 0;   // `OMK_DEKO_PRESENT_PROBE=9`'s clock
     Alloc pushRing_;                  // probe 5's ring, one 256-byte slot a run
     uint32_t pushRingAt_ = 0;
     static constexpr uint32_t kPushRingSlots = 8192;
@@ -811,7 +812,7 @@ bool DekoRenderer::init(int w, int h) {
 
     if (!loadShader("scene.vert", shVert_) || !loadShader("scene.frag", shFrag_) ||
         !loadShader("scene_cut.frag", shFragCut_) || !loadShader("fsq.vert", shFsq_) ||
-        !loadShader("present.frag", shPresent_) || !loadShader("fsq.frag", shFsqFrag_) ||
+        !loadShader("present.frag", shPresent_) || !loadShader("present_float.frag", shPresentFloat_) || !loadShader("fsq.frag", shFsqFrag_) ||
         !loadShader("scene_orig.frag", shOrig_) || !loadShader("scene_orig_cut.frag", shOrigCut_) ||
         !loadShader("overlay.frag", shOverlay_) || !loadShader("easu.frag", shEasu_) ||
         !loadShader("easu_nogather.frag", shEasuFetch_) || !loadShader("easu_lite.frag", shEasuLite_) ||
@@ -1903,10 +1904,25 @@ void DekoRenderer::recordPresentDraw(const DkImageView* rt, uint32_t imgSlot, in
     dkCmdBufBindRenderTargets(cb_, &rt, 1, nullptr);
     dkCmdBufSetViewports(cb_, 0, &vp, 1);
     dkCmdBufSetScissors(cb_, 0, &sc, 1);
-    const DkShader* psh[2] = {&shFsq_, up && !amdFsr() ? &shPresentLite_ : &shPresent_};
+    // `OMK_DEKO_PRESENT_PROBE`, an instrument (`todo/deko3d.md`, the present's
+    // 2.7 ms): 1 `fsq.frag` (black, nothing read), 2 the dither off, 3 no
+    // draw, 4 the integer module where the float one would run; 9 cycles
+    // 0, 4, 2, 1, 240 presents each, so one run reads all four
+    static const int pprobeEnv = omk::envInt("OMK_DEKO_PRESENT_PROBE", 0);
+    static const int kCycle[4] = {0, 4, 2, 1};
+    const int pprobe = pprobeEnv == 9 ? kCycle[(presentNo_++ / 240) % 4] : pprobeEnv;
+    if (pprobe == 3) return;
+    // the frame's common case - no upscale, not `raw` - in floats
+    // (`present.frag`'s OMK_PRESENT_FLOAT, the same bytes): the integer
+    // module cost 2.70 ms a 720p frame on the Tegra
+    const DkShader* plain = pprobe == 4 ? &shPresent_ : &shPresentFloat_;
+    const DkShader* psh[2] = {&shFsq_, pprobe == 1 ? &shFsqFrag_
+                                       : up        ? (amdFsr() ? &shPresent_ : &shPresentLite_)
+                                       : raw       ? &shPresent_
+                                                   : plain};
     dkCmdBufBindShaders(cb_, DkStageFlag_GraphicsMask, psh, 2);
     dkCmdBufBindTexture(cb_, DkStage_Fragment, 0, dkMakeTextureHandle(up ? kImgEasu : imgSlot, kSampClamp));
-    const PresentPush pp{vy, vh, w_, dither_ && !raw ? 1 : 0, 1, up ? 1 : 0,
+    const PresentPush pp{vy, vh, w_, dither_ && !raw && pprobe != 2 ? 1 : 0, 1, up ? 1 : 0,
                          up ? omk::fsrRcasCon(omk::kFsrRcasStops) : 0u, raw ? 1 : 0};
     dkCmdBufPushConstants(cb_, pushUbo_.gpu(), pushUbo_.size, 0, sizeof pp, &pp);
     dkCmdBufDraw(cb_, DkPrimitive_Triangles, 3, 1, 0, 0);

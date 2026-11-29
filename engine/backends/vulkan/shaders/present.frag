@@ -72,6 +72,39 @@ int bayer4(int x, int y) {
 }
 int clampByte(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
 
+#ifdef OMK_PRESENT_FLOAT
+// THE PLAIN PRESENT IN FLOATS (-DOMK_PRESENT_FLOAT, deko3d's `present_float`,
+// 2026-11-29, `todo/deko3d.md`): no upscale, no supersample, not `raw` - the
+// frame's common case, which deko3d binds this module for. The same bytes
+// as the integer path below, in single-precision floats with no int<->float
+// conversion but the Bayer cell's: every value is a small integer, exact in a
+// float; x / 255 is floor((x + 0.5) * (1 / 255)) for x <= 8032, the
+// fraction then never near an integer; the dither's truncating shifts are
+// trunc(t / 2) and trunc(t / 4). Checked exhaustively, every byte at every
+// cell, dither on and off (16384 cases, 0 differ). On the Tegra X1 the
+// integer pass cost 2.70 ms a 720p frame, of which filling the image 0.22
+// (`OMK_DEKO_PRESENT_PROBE`). Vulkan never defines it.
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    int wy = p.y - pc.vy;
+    if (wy < 0 || wy >= pc.vh) {
+        o = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    vec3 x = round(texelFetch(world, ivec2(p.x, wy), 0).rgb * 255.0);
+    vec3 q;
+    if (pc.dither != 0) {
+        float t = float(bayer4(p.x, wy) - 8);
+        vec3 d = trunc(vec3(t * 0.5, t * 0.25, t * 0.5));
+        vec3 y = clamp(x + d, 0.0, 255.0);
+        q = floor((y * vec3(31.0, 63.0, 31.0) + 127.5) * (1.0 / 255.0));
+    } else {
+        q = floor(x * vec3(0.125, 0.25, 0.125));
+    }
+    vec3 e = q * vec3(8.0, 4.0, 8.0) + floor(q * vec3(0.25, 0.0625, 0.25));
+    o = vec4(e * (1.0 / 255.0), 1.0);
+}
+#else
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     int wy = p.y - pc.vy;
@@ -147,3 +180,4 @@ void main() {
     int B = (b5 << 3) | (b5 >> 3);
     o = vec4(float(R), float(G), float(B), 255.0) / 255.0;
 }
+#endif

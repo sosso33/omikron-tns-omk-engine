@@ -162,6 +162,7 @@ if(OMK_DEKO3D)
     "shadow.vert|vert|shadow.vert|"
     "present.frag|frag|present.frag|"
     "present_lite.frag|frag|present.frag|OMK_RCAS_LITE"
+    "present_float.frag|frag|present.frag|OMK_PRESENT_FLOAT"
     "easu.frag|frag|easu.frag|"
     "easu_nogather.frag|frag|easu.frag|OMK_NO_GATHER"
     "easu_lite.frag|frag|deko/easu_lite.frag|"
