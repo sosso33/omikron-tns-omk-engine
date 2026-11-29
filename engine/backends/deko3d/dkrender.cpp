@@ -74,7 +74,7 @@ using namespace omk::shaderblocks;
 constexpr uint32_t kDataBlock    = 32u << 20;   // CPU-written, GPU-read: vertices, staging, descriptors
 constexpr uint32_t kCachedBlock  = 8u << 20;    // GPU-written, CPU-read: the readback
 constexpr uint32_t kImageBlock   = 64u << 20;   // textures and targets
-constexpr uint32_t kCodeBlock    = 1u << 20;    // the shaders' code
+constexpr uint32_t kCodeBlock    = 4u << 20;    // the shaders' code (the scene's 126 variants ~1.9 MB)
 constexpr uint32_t kCmdBytes     = 4u << 20;    // a frame's command memory, more added on demand
 constexpr uint32_t kCmdGrow      = 1u << 20;
 constexpr uint32_t kUpCmdBytes   = 1u << 20;    // the texture uploads' command memory
@@ -534,14 +534,23 @@ private:
     DkShader shVert_{}, shFrag_{}, shFragCut_{}, shFsq_{}, shPresent_{}, shFsqFrag_{};
     // THE ORIGINAL'S MODULES (`scene.frag` -DOMK_ORIGINAL, and its cutout's):
     // the game's own shading alone, for a draw that asks nothing of the
-    // remaster in a frame that asks nothing of it (`frameOrig_`, `submit`) -
+    // remaster in a frame that asks nothing of it (`submit`'s variant 0) -
     // the full shader's 49 registers were ~9.5 ms of the street's 13.3
     DkShader shOrig_{}, shOrigCut_{};
+    // THE SCENE'S VARIANTS (`scene.frag`'s OMK_NO_<X>, `todo/deko3d.md` D5):
+    // module N keeps the blocks whose bit is set - the CMake rows' order. The
+    // whole module's 49 registers ran nearly every remaster draw (a mapped
+    // shadow or the mist kept the original's module out) and doubled the frame's
+    // GPU time against GLES; the street's usual draw needs SHADOW|MIST|BLOOM,
+    // 20 registers. 0 is `shOrig_`, 63 `shFrag_`; [1] the cutout's twin.
+    static constexpr int kVarLights = 1, kVarShadow = 2, kVarWeather = 4, kVarRefl = 8, kVarMist = 16,
+                         kVarBloom = 32, kVars = 64;
+    DkShader shVar_[kVars][2]{};
+    int frameVar_ = kVars - 1;   // the frame's bits (`begin`): the shadow, the mist, the dust or veil
     DkShader shOverlay_{};
     DkImage overC_{}, overM_{};   // the overlay's planes: C as R16_UINT words, M as R8
     Alloc overCMem_, overMMem_;
     long overlays_ = 0;
-    bool frameOrig_ = true;
     // `OMK_DEKO_PROBE=N`, an instrument read at each `begin` (so `--bench`'s
     // OMK_BENCH_VARY steps through it): what the scene's GPU time is made of,
     // one part taken away at a time - 1 a trivial fragment shader (fsq.frag),
@@ -555,15 +564,16 @@ private:
     uint32_t pushRingAt_ = 0;
     static constexpr uint32_t kPushRingSlots = 8192;
     // what a frame issued, summed for `dekoTakeCounts` (the 60-frame report)
-    long draws_ = 0, runs_ = 0, verts_ = 0, frames_ = 0, origDraws_ = 0, posedDraws_ = 0;
+    long draws_ = 0, runs_ = 0, verts_ = 0, frames_ = 0, origDraws_ = 0, posedDraws_ = 0, fullDraws_ = 0;
     // ...and what the CPU spent in `submit`: the vertex uploads (how many,
     // their bytes, their ms) and the whole of it
     long uploads_ = 0, upBytes_ = 0;
     double upMs_ = 0.0, submitMs_ = 0.0, waitMs_ = 0.0;   // waitMs_: `waitFrame`, the slot's fence
 public:
-    void takeCounts(long out[6]) {
+    void takeCounts(long out[7]) {
         out[0] = draws_; out[1] = runs_; out[2] = verts_; out[3] = frames_; out[4] = origDraws_; out[5] = posedDraws_;
-        draws_ = runs_ = verts_ = frames_ = origDraws_ = posedDraws_ = 0;
+        out[6] = fullDraws_;
+        draws_ = runs_ = verts_ = frames_ = origDraws_ = posedDraws_ = fullDraws_ = 0;
     }
     void takeCpu(double out[6]) {
         out[0] = static_cast<double>(uploads_); out[1] = static_cast<double>(upBytes_);
@@ -808,6 +818,13 @@ bool DekoRenderer::init(int w, int h) {
         !loadShader("present_lite.frag", shPresentLite_) || !loadShader("post.frag", shPost_) ||
         !loadShader("shadow.vert", shShadow_))
         return false;
+    shVar_[0][0] = shOrig_; shVar_[0][1] = shOrigCut_;
+    shVar_[kVars - 1][0] = shFrag_; shVar_[kVars - 1][1] = shFragCut_;
+    for (int m = 1; m < kVars - 1; ++m) {
+        const std::string n = "scene_v" + std::to_string(m);
+        if (!loadShader((n + ".frag").c_str(), shVar_[m][0]) || !loadShader((n + "_cut.frag").c_str(), shVar_[m][1]))
+            return false;
+    }
 
     // the descriptors: one array of images, one of samplers
     imgDesc_ = data_.alloc(kMaxImages * sizeof(DkImageDescriptor), DK_IMAGE_DESCRIPTOR_ALIGNMENT);
@@ -1249,14 +1266,16 @@ void DekoRenderer::begin(const omk::View& view) {
     for (int i = 0; i < 3; ++i) fogColour_[i] = static_cast<float>(view.fogColour[i]) / 255.0f;
     rain_ = view.rain;
     dither_ = view.dither;
-    // the original's module may draw this frame: none of the frame-wide
-    // remaster passes (the mapped shadow is not drawn here yet - D4) -
+    // the frame's share of the module's bits (`submit` adds the draw's): the
+    // mapped shadow, the mist, the dust or veils -
     // `OMK_DEKO_FULL=1` keeps the full shader throughout, to compare
     // read each frame (`OMK_BENCH_VARY` moves it), and by its VALUE: `envFlag`
     // is "set", and OMK_DEKO_FULL=0 is set (the console's A/B drew the full
     // shader on both sides)
     const bool forceFull = omk::envOn("OMK_DEKO_FULL");
-    frameOrig_ = !forceFull && !shadowLive_ && view.mist <= 0.0f && view.dust <= 0.0f && view.veil <= 0.0f;
+    frameVar_ = forceFull ? kVars - 1
+                          : (shadowLive_ ? kVarShadow : 0) | (view.mist > 0.0f ? kVarMist : 0) |
+                                (view.dust > 0.0f || view.veil > 0.0f ? kVarWeather : 0);
     if (!again) {
         cur().poseUsed = 0;   // the slot's last frame is done (`openCb`): its pose buffer from the start
         cur().poseCache.clear();
@@ -1629,19 +1648,27 @@ void DekoRenderer::submitOne(const omk::Draw& d, bool posed, uint32_t poseOff) {
         for (int i = 0; i < 3; ++i) push_.fogColour[i] = fogColour_[i];
     }
     // THE FRAGMENT MODULE: an opaque CUTOUT draw the late depth's (`scene.frag`
-    // OMK_LATE_DEPTH); the original's (OMK_ORIGINAL) wherever the draw and the
-    // frame ask nothing of the remaster - the full module everywhere else
-    const bool orig = frameOrig_ && push_.lit == 0 && push_.water == 0 && push_.bloomMode == 0;
+    // OMK_LATE_DEPTH); of the variants (`shVar_`), the one with every block
+    // this draw and this frame can reach - each left out only where the
+    // shader's own test makes it a no-op: no light without `lit`, no shadow
+    // for a caster, no wet film without its bits 4-11 (the body, the snow,
+    // the ripples and the streaks all need the film), no reflection outside
+    // the water's modes 1 and 3, no glow without the bloom. All 0 is the
+    // original's module (OMK_ORIGINAL), where the frame asks nothing either
+    const int waterMode = push_.water & 15;
+    int var = frameVar_ | (push_.lit != 0 ? kVarLights : 0) | ((push_.water & 0xFF0) != 0 ? kVarWeather : 0) |
+              (waterMode == 1 || waterMode == 3 ? kVarRefl : 0) | (push_.bloomMode != 0 ? kVarBloom : 0);
+    if (push_.caster != 0 && var != kVars - 1) var &= ~kVarShadow;   // `litness()` is 1 on a caster
+    const bool orig = var == 0;
     const bool cut = d.cutout && k == 0 && probe_ != 2;
-    const DkShader* frag = probe_ == 1 ? &shFsqFrag_
-                         : orig ? (cut ? &shOrigCut_ : &shOrig_)
-                                : (cut ? &shFragCut_ : &shFrag_);
+    const DkShader* frag = probe_ == 1 ? &shFsqFrag_ : &shVar_[var][cut ? 1 : 0];
     if (frag != lastFrag_ && probe_ != 7) {
         const DkShader* sh[1] = {frag};
         dkCmdBufBindShaders(cb_, DkStageFlag_Fragment, sh, 1);
         lastFrag_ = frag;
     }
     origDraws_ += orig ? 1 : 0;
+    fullDraws_ += var == kVars - 1 ? 1 : 0;
     dkCmdBufBindVtxBuffer(cb_, 0, vmem->gpu(), vmem->size);
     // THE BACK-FACE CULL, one push per run of `cornerCull`
     const omk::Geometry* g = d.geo;
@@ -2490,6 +2517,6 @@ bool dekoPresentOverlay(Renderer* r, const Surface& s, const unsigned char* mask
     return static_cast<DekoRenderer*>(r)->presentOverlay(s, mask, fade, vy, vh);
 }
 void dekoTakeCpu(Renderer* r, double out[6]) { static_cast<DekoRenderer*>(r)->takeCpu(out); }
-void dekoTakeCounts(Renderer* r, long out[6]) { static_cast<DekoRenderer*>(r)->takeCounts(out); }
+void dekoTakeCounts(Renderer* r, long out[7]) { static_cast<DekoRenderer*>(r)->takeCounts(out); }
 std::string dekoTakeLadder(Renderer* r) { return static_cast<DekoRenderer*>(r)->takeLadder(); }
 }  // namespace omk

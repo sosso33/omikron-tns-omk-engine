@@ -12,6 +12,30 @@
 //     SetRenderState(27, 1) arm - and never alpha;
 //   * the fog is linear over the clip distance's range, the CPU having
 //     already applied the bucket key's exclusions (`renderer.h`, the View).
+//
+// THE DEKO3D VARIANTS (`todo/deko3d.md` D5): each OMK_NO_<X> compiles one of
+// the remaster's blocks OUT, for a draw whose push block and frame make that
+// block a no-op anyway (a multiply by 1, an add of 0) - so the Switch's GPU
+// runs the code a draw needs and not the whole module, whose 49 registers
+// and 26 KB doubled the remaster's frame there. The backend picks the module
+// per draw from the same fields the blocks test. OMK_ORIGINAL is every one
+// of them. Vulkan defines none, so its modules are as they were.
+//   NO_LIGHTS  the per-pixel lights (`pc.lit` 0)
+//   NO_SHADOW  the mapped shadow (`litness()` 1: no map, or a caster)
+//   NO_WEATHER the wet floor, wet body, snow, puddles, ripples, streaks
+//              (`pc.water` bits 4-21 all 0) and the frame's sand dust and
+//              rain veils - the heavy noise, 41 registers of the 49
+//   NO_REFL    the water's and the floors' reflection (`waterMode` not 1/3)
+//   NO_MIST    the remaster's height mist (the frame's `View::mist`)
+//   NO_BLOOM   the light map's glow in the alpha (`pc.bloomMode` 0)
+#ifdef OMK_ORIGINAL
+#define OMK_NO_LIGHTS
+#define OMK_NO_SHADOW
+#define OMK_NO_WEATHER
+#define OMK_NO_REFL
+#define OMK_NO_MIST
+#define OMK_NO_BLOOM
+#endif
 layout(push_constant) uniform Push {
     mat4  mvp;
     int   cutout;      // flag 0x800: a colour key on black, never alpha
@@ -563,18 +587,19 @@ void main() {
     }
     // (the remaster's NIGHT, `lg.eye.w`, dims the painted and the start light
     // under the point lights; 1 - a multiply by one - everywhere else)
-#ifdef OMK_ORIGINAL
-    // THE ORIGINAL'S MODULE (-DOMK_ORIGINAL, deko3d's - `todo/deko3d.md`):
-    // bound only for a draw with no per-pixel light, no water or wet bit and
-    // no bloom, in a frame with no mist, dust, veil or mapped shadow - where
-    // every block this leaves out is a no-op of the full shader (a multiply by
-    // 1, an add of 0, `litness()` 1). What is left is the game's own: the
-    // cull, the cutout, the shimmer, the grey bank, the fog. Vulkan never
-    // defines it, so its modules are as they were.
+#ifndef OMK_NO_LIGHTS
+    float night = lg.eye.w;
+#endif
+#if !(defined(OMK_NO_LIGHTS) && defined(OMK_NO_WEATHER))
+    vec3 nL = normalize(vNrm);
+#endif
+#ifdef OMK_NO_LIGHTS
+    // NO PER-PIXEL LIGHT (deko3d's variants, above - and the ORIGINAL's
+    // module, every block out): `pc.lit` 0, the baked colour and the
+    // shimmer. What the original module keeps is the game's own: the cull,
+    // the cutout, the shimmer, the grey bank, the fog.
     vec3 shade = vCol + vec3(wave);
 #else
-    float night = lg.eye.w;
-    vec3 nL = normalize(vNrm);
 #ifdef OMK_TILED
     if (pc.lit == 3) nL = relief(nL, vWorld, vUV / texels, gradW[0], gradW[1], gradUV[0], gradUV[1]);
 #endif
@@ -593,7 +618,7 @@ void main() {
                              vec3(299.0, 587.0, 114.0)) + 0.5) / 1000.0);
         shade = vec3(y / 255.0);
     }
-#ifdef OMK_ORIGINAL
+#ifdef OMK_NO_SHADOW
     vec3 c = clamp(t.rgb * shade, 0.0, 1.0);   // (no mapped shadow: `litness()` is 1)
 #else
     vec3 c = clamp(t.rgb * shade * litness(), 0.0, 1.0);
@@ -607,7 +632,7 @@ void main() {
     // as plastic: the reader, 2026-10-28): strongest at the grazing angles
     // (Fresnel) and where the reflected ray rises to the sky (Y is down: -y).
     // `reflect` takes either sign of the normal alike. GLES alike
-#ifndef OMK_ORIGINAL
+#ifndef OMK_NO_WEATHER
     if (wetBody && wetFilm > 0.0) {
         float y = dot(c, vec3(0.299, 0.587, 0.114));
         c = max(mix(vec3(y), c, 1.0 + kWetBodySat * wetFilm), 0.0) * (1.0 - kWetBodyDark * wetFilm);
@@ -636,7 +661,7 @@ void main() {
         float f = clamp((pc.fogEnd - vDepth) / (pc.fogEnd - pc.fogStart), 0.0, 1.0);
         c = mix(pc.fogColour, c, f);
     }
-#ifndef OMK_ORIGINAL
+#ifndef OMK_NO_MIST
     // THE MIST (the remaster's A4, `View::mist`): a height fog in the same
     // colour, on what the game fogs - its density 1 at the set's GROUND and
     // falling as exp(-h / height) above it (Y is down: h = ground - y), the
@@ -652,9 +677,12 @@ void main() {
         float m = 1.0 - exp(-lg.fx.y * dist * mean / 1500.0);
         c = mix(c, pc.fogColour, m);
     }
+#endif
+#ifndef OMK_NO_WEATHER
     // ...and THE SAND'S DUST (`dustAmount` above), on the same batches
     if (lg.dust.x > 0.0 && (pc.fogEnd > pc.fogStart || pc.fogEnd < 0.0) && waterMode != 2)
         c = mix(c, lg.dustColour.rgb, dustAmount(lg.eye.xyz, vWorld, lg.dust));
+#endif
     // THE FRESNEL (Schlick, F0 0.02 - water's): the water mirrors little
     // looked down into and nearly all at grazing, so `waterStrength` is the
     // GRAZING strength. The plane is level: cos theta is the eye ray's height.
@@ -671,6 +699,10 @@ void main() {
     // in one, the film darker, the reflection much stronger, the ripples more;
     // between them, the film and the reflection lighter
     // A WALL takes a lighter film and its TRICKLES instead - no puddle, no ripples
+#ifdef OMK_NO_WEATHER
+    const float puddle = 0.0, wetHere = 1.0;   // (no film: the reflection whole)
+    const vec3 rip = vec3(0.0);
+#else
     float puddle = wetFilm > 0.0 && !wetWall ? puddleMask(vWorld.xz) * lg.veil.w : 0.0;
     float wetHere = wetFilm > 0.0 ? openSky * mix(kPuddleMirror.x, kPuddleMirror.y, puddle) : 1.0;
     c *= 1.0 - wetFilm * openSky * (wetWall ? kWetWallFilm : mix(kPuddleFilm.x, kPuddleFilm.y, puddle));
@@ -693,6 +725,8 @@ void main() {
         c += st * (kStreakGain * lg.streakN.y * min(wetFilm / kStreakFilmFull, 1.0) * openSky *
                    mix(kStreakPuddle.x, kStreakPuddle.y, puddle));
     }
+#endif
+#ifndef OMK_NO_REFL
     if (waterMode == 1 || waterMode == 3) {
         float ct = abs(normalize(lg.eye.xyz - vWorld).y);
         float f = 0.02 + 0.98 * pow(1.0 - ct, 5.0);
@@ -717,19 +751,23 @@ void main() {
         }
         c += texture(refl, at / rs).rgb * pc.waterStrength * f * wetHere;
     }
+#endif
     // THE RAIN'S VEILS (`veilAmount` above), on the fog's batches - LAST: rain
     // in the AIR between the eye and the surface, over the surface's whole
     // light (its wet film, ripples, streaks and reflection), as a fog is and
     // as the GLES screen pass lays it (2026-11-27; before, the film darkened
     // the veil and the reflection lay over it)
+#ifndef OMK_NO_WEATHER
     if (lg.veil.x > 0.0 && (pc.fogEnd > pc.fogStart || pc.fogEnd < 0.0) && waterMode != 2)
         c = mix(c, lg.veilColour.rgb, veilAmount(lg.eye.xyz, vWorld, lg.veil, lg.veilColour.w));
+#endif
     // THE ALPHA, read by the post-pass (`post.frag`, `ao.frag`): 0 on a BODY
     // (`caster`: a character, the shadow map's - posed here or on the CPU),
     // and on the set 1/255 plus its light map's value (the bloom's glow) in
     // the 254 steps above - so a body neither glows nor takes or casts the
     // ambient occlusion. A body marked by the top of the range would collide
     // with full glow: additive draws ADD their alpha.
+#ifndef OMK_NO_BLOOM
     float glowV = pc.bloomMode != 0 ? textureGrad(emis, vUV / texels, gradUV[0], gradUV[1]).r : 0.0;
 #else
     float glowV = 0.0;   // (no bloom)

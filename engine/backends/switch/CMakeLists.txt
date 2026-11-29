@@ -171,6 +171,27 @@ if(OMK_DEKO3D)
     "ao.frag|frag|ao.frag|"
     "ao_ms.frag|frag|ao.frag|OMK_MS"
     "overlay.frag|frag|deko/overlay.frag|")
+  # THE SCENE'S VARIANTS (`todo/deko3d.md` D5, `scene.frag`'s OMK_NO_<X>):
+  # module N keeps the blocks whose bit is set in N - 1 LIGHTS, 2 SHADOW,
+  # 4 WEATHER, 8 REFL, 16 MIST, 32 BLOOM, the order `dkrender.cpp`'s
+  # kVar* follow - and each has its cutout's twin (OMK_LATE_DEPTH). 0 is
+  # `scene_orig`, 63 `scene`, so 1..62 here.
+  set(OMK_DKSH_FEATURES LIGHTS SHADOW WEATHER REFL MIST BLOOM)
+  foreach(m RANGE 1 62)
+    set(dl "")
+    set(bit 0)
+    foreach(feat ${OMK_DKSH_FEATURES})
+      # not `on`: if() reads ON as the boolean constant, case ignored
+      math(EXPR keepit "(${m} >> ${bit}) & 1")
+      if(keepit EQUAL 0)
+        list(APPEND dl OMK_NO_${feat})
+      endif()
+      math(EXPR bit "${bit} + 1")
+    endforeach()
+    string(REPLACE ";" "," dl "${dl}")
+    list(APPEND OMK_DKSH_ROWS "scene_v${m}.frag|frag|scene.frag|${dl}"
+                              "scene_v${m}_cut.frag|frag|scene.frag|${dl},OMK_LATE_DEPTH")
+  endforeach()
   foreach(row ${OMK_DKSH_ROWS})
     string(REPLACE "|" ";" f "${row}")
     list(GET f 0 name)

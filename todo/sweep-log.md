@@ -52,7 +52,7 @@ is small enough to not count it as a task"). Count a request when it is a
 piece of work in its own right; a flag or a convenience over what was just
 built rides with it.
 
-**tasks since the last full sweep: 0** (reset 2026-11-27 by the `--slow` sweep in the table below, at `3390578`; the twelve tasks it closed are the ones the counter listed before it: the Switch work of 2026-11-18 to 27 and deko3d D0-D4.)
+**tasks since the last full sweep: 1** (2026-11-28: deko3d D3, the dock and the Auto resolution, `c9ec9f2`; the remaster's cost found and the scene's variants built are steps of D5, which is not met yet.) (reset 2026-11-27 by the `--slow` sweep in the table below, at `3390578`; the twelve tasks it closed are the ones the counter listed before it: the Switch work of 2026-11-18 to 27 and deko3d D0-D4.)
 
 (2026-10-05: CPU AGAINST THE ORIGINAL, `todo/cpu-vs-original.md` steps 1-2 and tier A (1 task so far) - `--only` over the 39 checks it could reach, one red re-pinned (`engine: profiler`, the palette textures), `engine: raster cost` new.)
 

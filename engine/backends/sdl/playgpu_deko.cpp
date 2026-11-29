@@ -22,7 +22,7 @@ bool dekoPresentWorld(Renderer*, int vy, int vh);
 bool dekoPresentSurface(Renderer*, const Surface&);
 const char* dekoDeviceName(Renderer*);
 void dekoSetSwapInterval(Renderer*, int n);
-void dekoTakeCounts(Renderer*, long out[6]);
+void dekoTakeCounts(Renderer*, long out[7]);
 void dekoTakeCpu(Renderer*, double out[6]);
 bool dekoPresentOverlay(Renderer*, const Surface& s, const unsigned char* mask, const float fade[4], int vy, int vh);
 std::string dekoTakeLadder(Renderer*);
@@ -145,12 +145,13 @@ bool PlayState::gpuRelinkLighting(bool, bool) { return false; }
 bool PlayState::gpuRetarget(int, int, float, float) { return false; }   // no MSAA / supersample / upscale yet
 void PlayState::gpuReportTimings() {
     if (!vkRen) return;
-    long c[6];
+    long c[7];
     omk::dekoTakeCounts(vkRen, c);
     if (c[3] > 0)
-        std::printf("frame %ld deko3d (a frame, mean of %ld): %.0f draws (%.0f by the original's module, %.0f of "
-                    "bodies posed), %.0f runs of the cull, %.0f vertices; GPU %.2f ms\n", frameNo, c[3],
-                    static_cast<double>(c[0]) / c[3], static_cast<double>(c[4]) / c[3], static_cast<double>(c[5]) / c[3],
+        std::printf("frame %ld deko3d (a frame, mean of %ld): %.0f draws (%.0f by the original's module, %.0f by "
+                    "the whole one, %.0f of bodies posed), %.0f runs of the cull, %.0f vertices; GPU %.2f ms\n",
+                    frameNo, c[3], static_cast<double>(c[0]) / c[3], static_cast<double>(c[4]) / c[3],
+                    static_cast<double>(c[6]) / c[3], static_cast<double>(c[5]) / c[3],
                     static_cast<double>(c[1]) / c[3], static_cast<double>(c[2]) / c[3], vkRen->gpuFrameMs());
     double cpu[6];
     omk::dekoTakeCpu(vkRen, cpu);

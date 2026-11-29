@@ -520,6 +520,50 @@ backend's own to follow (D3).
       only where the draw is lit per pixel, the PCF only with a mapped
       shadow, the wet/mist/veil blocks only when on) - Vulkan's modules
       untouched. Then the present pass.
+  * **THE SCENE'S VARIANTS, 2026-11-28 - the remaster 30-40% faster.**
+    `scene.frag` gained six opt-outs (OMK_NO_LIGHTS, _SHADOW, _WEATHER,
+    _REFL, _MIST, _BLOOM; OMK_ORIGINAL is all six), each compiling out a
+    block only where its own test would have made it a no-op; Vulkan's
+    modules are byte-identical SPIR-V (glslc -O, no define / OMK_TILED /
+    OMK_LATE_DEPTH / both / OMK_ORIGINAL against HEAD). The Switch build
+    compiles the 62 mixes in between (`scene_v<N>` and their `_cut`
+    twins, bit order `dkrender.cpp`'s kVar*: 1 lights, 2 shadow, 4
+    weather, 8 reflection, 16 mist, 32 bloom; 0 is `scene_orig`, 63
+    `scene`), and `submit` picks one per draw from the frame (mapped
+    shadow, mist, dust/veil) and the draw (`lit`, the water word's
+    weather bits, water modes 1/3, `bloomMode`; a caster drops shadow).
+    `OMK_DEKO_FULL=1` forces the whole module, for comparison. Registers
+    / code: shadow+mist+bloom 20 / 4 KB, with per-pixel lights 30 / 9 KB,
+    anything with weather 42-49, the whole one 49 / 26 KB.
+    * **A CMake trap cost the first bench**: the row loop's
+      `if(NOT on)` read `on` as the boolean constant ON (if() matches
+      constants case-insensitively before variables), so no define was
+      ever added and all 62 "variants" were the whole module (49
+      registers each, the times unchanged). Check the `.dksh` headers
+      (`num_gprs` at file offset 0x20) after any change to the rows.
+    * GPU ms, the same three places and steps, deko3d before -> after
+      (GLES):
+
+      | place | original | remaster | the pack alone |
+      |---|---|---|---|
+      | Anekbah street | 7.2 -> 7.1 (5.4) | 18.4 -> 13.0 (9.1) | 17.6 -> 11.6 (8.3) |
+      | Jaunpur canal | 9.4 -> 9.3 (8.4) | 35.0 -> 21.7 (17.1) | 22.4 -> 14.1 (10.7) |
+      | Qalisar raised walkway | 8.5 -> 8.5 (5.4) | 27.9 -> 19.3 (13.3) | 17.8 -> 11.9 (7.8) |
+
+      The walkway with `OMK_DEKO_FULL=1` in the same session: 13.5 /
+      28.0 / 17.6. The ladder's frame's draws in the walkway's remaster
+      13.6 -> 7.9 ms, its reflection 8.2 -> 5.0.
+    * The picture: captures of the walkway, variants against the whole
+      module, in two runs. The large differences are the moving things
+      (walkers, the flying traffic, small props on the ground); the rest
+      is 1-LSB speckle over the frame (step 1 77k pixels, the remaster
+      141k, the pack alone 81k) and a 1-LSB dither-pattern on the canal's
+      water in the remaster steps, which animates with the clock. Two
+      runs are not the same frame, so this is NOT yet a proof of identity
+      - a same-frame comparison (both modules on one frame) would be.
+    * **Still above GLES everywhere** - the present pass's constant 2.7
+      ms (GLES 0.0) is most of what is left in the original and a third
+      of the gap in the remaster; it is next. D5's gate is not met.
 
 ## Traps
 
