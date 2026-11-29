@@ -1430,7 +1430,7 @@ void PlayState::modesScreenWalk(omk::Input& in, omk::OptionsMenu& optMenu, omk::
             if (!gpuDriverRow(drivers) && glRen)
                 drivers.push_back(std::string("OpenGL - ") + glRen->name());
             drivers.push_back(optMenu.str(68));
-            optMenu.setDevices(8, drivers, (vkRen || glRen) ? 0 : static_cast<int>(drivers.size()) - 1);
+            optMenu.setDevices(8, drivers, (vkRen || glRen) ? gpuDriverCur : static_cast<int>(drivers.size()) - 1);
             omkOptionsOpen();   // OMK's pages: this run's values, the renderer's reach
             optEntered = false;
             if (optSndMove.empty() && optSndConfirm.empty()) {
@@ -1892,6 +1892,22 @@ void PlayState::modesOptionsHost(bool optHost, bool optOnSneakTab, omk::OptionsM
                             v.volumeEffects);
                 break;
             case 8:
+#if OMK_GPU_DUAL
+                // THE SWITCH'S NRO WITH BOTH BACKENDS (`playgpu_switch.cpp`):
+                // its two GPU entries are `[OMK] renderer`, written for the
+                // next start - each takes the console's one window its own
+                // way, so the running one stays
+                if (optMenu.current(8) == 0 || optMenu.current(8) == 1) {
+                    const std::string val = optMenu.current(8) == 1 ? "deko3d" : "gles";
+                    settings.renderer = val;
+                    const bool ok = omk::writeOptionsFile(configFile, {{"omk", "renderer", val}});
+                    std::printf("options: Accélération 3D -> %s - %s %s; %s\n", val.c_str(),
+                                ok ? "written to" : "NOT written to", configFile.c_str(),
+                                (val == "deko3d") == gpuDeko ? "the one running"
+                                                             : "taken at the next start");
+                    break;
+                }
+#endif
                 std::printf("options: Accélération 3D -> %d - NOT switched live: the "
                             "viewer picks its renderer at start (--software, "
                             "--vulkan)\n", optMenu.current(8));

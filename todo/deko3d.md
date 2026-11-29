@@ -451,7 +451,26 @@ backend's own to follow (D3).
   GLES's GPU clock on the Switch does not measure what deko3d's does
   (below, "what GLES's clock measures"), so the gate as written cannot be
   read. GLES stays the default; the reader will try both builds and say.
-  The backends are to stay choosable in the options.
+  The backends are to stay choosable in the options:
+  * **ONE NRO, BOTH BACKENDS, 2026-11-29** (the reader's choice, over
+    relaunching the other NRO). `make switch` now links GLES and deko3d
+    (`OMK_GPU_DUAL`, CMake's default; `make switch-deko` stays deko3d
+    alone): `playgpu_gles.cpp`'s and `playgpu_deko.cpp`'s bodies are built
+    under `...Gles` / `...Deko` (their `OMK_GPU_FN`, the plain names
+    everywhere else), and `playgpu_switch.cpp` gives the plain names,
+    choosing by `gpuDeko` - set when the window opens from
+    `OMK_RENDERER=gles|deko3d`, else `[OMK] renderer`, else GLES. Fixed for
+    the run: each backend takes libnx's one window its own way (an EGL
+    surface through SDL, or deko3d's swapchain). Options row 8 lists
+    "OpenGL - <name>" and "deko3d - <device>" (the one not running by its
+    bare name), then the game's "Rendu logiciel"; choosing a GPU entry
+    writes `[OMK] renderer`, taken at the next start. The romfs carries
+    the deko3d modules; the NRO is 13.4 MB (GLES alone 11.3, deko3d alone
+    13.2). On the console (a private `--config` and `--saves`): the first
+    start chose GLES ("the default"), row 8 read `OpenGL - gles2`, moved
+    to deko3d and saved - "written to .../dual-omk.ini; taken at the next
+    start"; the second start chose deko3d ("[OMK] renderer") and row 8
+    read `deko3d - Tegra X1 (deko3d)`.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side

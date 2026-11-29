@@ -12,6 +12,15 @@
 
 #include <algorithm>
 
+// THE SWITCH'S DUAL BUILD (`playgpu_switch.cpp`): these bodies named
+// `<name>Gles` there, the plain names choosing between them and the other
+// backend's; everywhere else the plain names themselves
+#if OMK_GPU_DUAL
+#define OMK_GPU_FN(n) n##Gles
+#else
+#define OMK_GPU_FN(n) n
+#endif
+
 // The GLES window - this glue's, not the game's (the gateway: game code holds
 // no host handle). One viewer a process, so one window.
 static SDL_Window* glWin = nullptr;
@@ -49,9 +58,9 @@ static void swapOrSubmit(omk::Renderer* r) {
     SDL_GL_SwapWindow(glWin);
 }
 
-bool PlayState::gpuWindowBuild() const { return true; }
+bool PlayState::OMK_GPU_FN(gpuWindowBuild)() const { return true; }
 
-void PlayState::gpuOpenWindow() {
+void PlayState::OMK_GPU_FN(gpuOpenWindow)() {
     // ---- THE GLES2 WINDOW MODE (`todo/vita-port.md` F1) -------------------
     //
     // The PS Vita's renderer, and any host whose GPU speaks GLES2 / GL 2.1:
@@ -159,9 +168,9 @@ void PlayState::gpuOpenWindow() {
     }
 }
 
-void PlayState::gpuOpenWorldHarness() {}
+void PlayState::OMK_GPU_FN(gpuOpenWorldHarness)() {}
 
-bool PlayState::gpuPresentSurface(const omk::Surface& pic) {
+bool PlayState::OMK_GPU_FN(gpuPresentSurface)(const omk::Surface& pic) {
     if (glRen) {
         int ww = 0, wh = 0;
 #if defined(OMK_SDL3)
@@ -180,7 +189,7 @@ bool PlayState::gpuPresentSurface(const omk::Surface& pic) {
     return false;
 }
 
-void PlayState::gpuPresentVerify(bool& presentedWorld) {
+void PlayState::OMK_GPU_FN(gpuPresentVerify)(bool& presentedWorld) {
     // `OMK_VERIFY_GPU_PRESENT` on the GLES window: present the world
     // directly, read the window back and compare it byte for byte with
     // the CPU frame composed beside it - the Vulkan verify's GLES twin.
@@ -219,7 +228,7 @@ void PlayState::gpuPresentVerify(bool& presentedWorld) {
     }
 }
 
-void PlayState::gpuPresentOverlay(bool& presentedWorld) {
+void PlayState::OMK_GPU_FN(gpuPresentOverlay)(bool& presentedWorld) {
     if (overlayFrame && glRen) {
         // the key resolves into the two planes: C in `fb`, M beside it
         // - only in the BLOCKS a pass touched (`omk::resolveOverlayPlanes`,
@@ -261,7 +270,7 @@ void PlayState::gpuPresentOverlay(bool& presentedWorld) {
     }
 }
 
-void PlayState::gpuPresentWorld(bool& presentedWorld) {
+void PlayState::OMK_GPU_FN(gpuPresentWorld)(bool& presentedWorld) {
     if (!presentedWorld && glRen) {
         int ww = 0, wh = 0;
 #if defined(OMK_SDL3)
@@ -280,14 +289,14 @@ void PlayState::gpuPresentWorld(bool& presentedWorld) {
     }
 }
 
-bool PlayState::gpuWorldOnWindow() {
+bool PlayState::OMK_GPU_FN(gpuWorldOnWindow)() {
     omk::Renderer& world = *world_;
     bool onVulkan = false;
     if (glRen && &world == glRen) onVulkan = true;
     return onVulkan;
 }
 
-void PlayState::gpuOverlayDecision(const char*& keep) {
+void PlayState::OMK_GPU_FN(gpuOverlayDecision)(const char*& keep) {
     omk::Renderer& world = *world_;
     {
         static const bool noOverlay = omk::envFlag("OMK_NO_OVERLAY");
@@ -302,21 +311,21 @@ void PlayState::gpuOverlayDecision(const char*& keep) {
     }
 }
 
-void PlayState::gpuResize(int, int, bool&) {}
-bool PlayState::gpuDriverRow(std::vector<std::string>&) { return false; }
+void PlayState::OMK_GPU_FN(gpuResize)(int, int, bool&) {}
+bool PlayState::OMK_GPU_FN(gpuDriverRow)(std::vector<std::string>&) { return false; }
 // OMK's options menu: GLES links per-pixel lighting and the mapped shadow into
 // its programs, so a change of either RELINKS them (`relinkLighting`)
-bool PlayState::gpuRelinkLighting(bool perPixel, bool shadowMap) {
+bool PlayState::OMK_GPU_FN(gpuRelinkLighting)(bool perPixel, bool shadowMap) {
     return glRen && omk::glesRelinkLighting(glRen, perPixel, shadowMap);
 }
 
 // OMK's options menu: MSAA, the supersample and the upscale - the target remade
 // (`retarget`); GLES has no ambient occlusion
-bool PlayState::gpuRetarget(int samples, int ss, float up, float) {
+bool PlayState::OMK_GPU_FN(gpuRetarget)(int samples, int ss, float up, float) {
     return glRen && omk::glesRetarget(glRen, samples, ss, up);
 }
 
-void PlayState::gpuReportTimings() {
+void PlayState::OMK_GPU_FN(gpuReportTimings)() {
     if (glRen) {
         {
             // THE LADDER (`OMK_GLES_LADDER=1`): deko3d's split, on GLES
@@ -357,11 +366,11 @@ void PlayState::gpuReportTimings() {
     }
 }
 
-void PlayState::gpuSlowFrameReport() {
+void PlayState::OMK_GPU_FN(gpuSlowFrameReport)() {
     if (glRen) std::printf("; %s", omk::glesFrameReport().c_str());
 }
 
-void PlayState::gpuFinishReport() {
+void PlayState::OMK_GPU_FN(gpuFinishReport)() {
     // the buffers of geometries that are gone (todo/optimization.md step 26)
     if (glRen) {
         long gs[3];
@@ -371,4 +380,4 @@ void PlayState::gpuFinishReport() {
     }
 }
 
-void PlayState::gpuVerifyWorldPicture() {}
+void PlayState::OMK_GPU_FN(gpuVerifyWorldPicture)() {}

@@ -16,6 +16,15 @@
 
 #include <chrono>
 
+// THE SWITCH'S DUAL BUILD (`playgpu_switch.cpp`): these bodies named
+// `<name>Deko` there, the plain names choosing between them and the other
+// backend's; everywhere else the plain names themselves
+#if OMK_GPU_DUAL
+#define OMK_GPU_FN(n) n##Deko
+#else
+#define OMK_GPU_FN(n) n
+#endif
+
 namespace omk {
 Renderer* makeDekoRenderer();
 bool dekoPresentWorld(Renderer*, int vy, int vh);
@@ -51,9 +60,9 @@ struct DekoOwner {
 DekoOwner g_deko;
 }
 
-bool PlayState::gpuWindowBuild() const { return true; }
+bool PlayState::OMK_GPU_FN(gpuWindowBuild)() const { return true; }
 
-void PlayState::gpuOpenWindow() {
+void PlayState::OMK_GPU_FN(gpuOpenWindow)() {
     if (forceSoftware) return;
     // the pads, the applet's events (HOME, sleep, the dock) - no window
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0)
@@ -89,18 +98,18 @@ void PlayState::gpuOpenWindow() {
     }
 }
 
-void PlayState::gpuOpenWorldHarness() {}
+void PlayState::OMK_GPU_FN(gpuOpenWorldHarness)() {}
 
-bool PlayState::gpuPresentSurface(const omk::Surface& pic) {
+bool PlayState::OMK_GPU_FN(gpuPresentSurface)(const omk::Surface& pic) {
     return vkRen && omk::dekoPresentSurface(vkRen, pic);
 }
 
-void PlayState::gpuPresentVerify(bool&) {}
+void PlayState::OMK_GPU_FN(gpuPresentVerify)(bool&) {}
 // THE INTERFACE AS AN OVERLAY (`todo/deko3d.md` D2, GLES's and GL1's glue): a
 // frame the soft gate keeps on the GPU - a HUD, a subtitle, a conversation -
 // is the world presented as it is with the CPU's frame laid over it, its world
 // pixels the key, instead of a readback and a CPU composite
-void PlayState::gpuPresentOverlay(bool& presentedWorld) {
+void PlayState::OMK_GPU_FN(gpuPresentOverlay)(bool& presentedWorld) {
     if (!overlayFrame || !vkRen) return;
     static std::vector<std::uint8_t> ovMask, ovMaskRow;
     static std::vector<std::uint64_t> ovMaskBlocks;
@@ -114,15 +123,15 @@ void PlayState::gpuPresentOverlay(bool& presentedWorld) {
     }
 }
 
-void PlayState::gpuPresentWorld(bool& presentedWorld) {
+void PlayState::OMK_GPU_FN(gpuPresentWorld)(bool& presentedWorld) {
     if (vkRen && !presentedWorld) presentedWorld = omk::dekoPresentWorld(vkRen, gpuVy, gpuVh);
 }
 
-bool PlayState::gpuWorldOnWindow() {
+bool PlayState::OMK_GPU_FN(gpuWorldOnWindow)() {
     return vkRen && world_ == vkRen;
 }
 
-void PlayState::gpuOverlayDecision(const char*& keep) {
+void PlayState::OMK_GPU_FN(gpuOverlayDecision)(const char*& keep) {
     static const bool noOverlay = omk::envFlag("OMK_NO_OVERLAY");
     overlayFrame = softGate && !noOverlay && !verifyGpuPresent && gpuWorldOnWindow();
     if (overlayFrame) {
@@ -133,17 +142,17 @@ void PlayState::gpuOverlayDecision(const char*& keep) {
 }
 // THE DOCK's two sizes (D3) and options row 2: the swapchain and every
 // image of the frame's size remade between frames (`DekoRenderer::resize`)
-void PlayState::gpuResize(int nw, int nh, bool& ok) {
+void PlayState::OMK_GPU_FN(gpuResize)(int nw, int nh, bool& ok) {
     if (vkRen) ok = omk::dekoResize(vkRen, nw, nh);
 }
 
-bool PlayState::gpuDriverRow(std::vector<std::string>& drivers) {
+bool PlayState::OMK_GPU_FN(gpuDriverRow)(std::vector<std::string>& drivers) {
     if (vkRen) { drivers.push_back(std::string("deko3d - ") + omk::dekoDeviceName(vkRen)); return true; }
     return false;
 }
-bool PlayState::gpuRelinkLighting(bool, bool) { return false; }
-bool PlayState::gpuRetarget(int, int, float, float) { return false; }   // no MSAA / supersample / upscale yet
-void PlayState::gpuReportTimings() {
+bool PlayState::OMK_GPU_FN(gpuRelinkLighting)(bool, bool) { return false; }
+bool PlayState::OMK_GPU_FN(gpuRetarget)(int, int, float, float) { return false; }   // no MSAA / supersample / upscale yet
+void PlayState::OMK_GPU_FN(gpuReportTimings)() {
     if (!vkRen) return;
     long c[7];
     omk::dekoTakeCounts(vkRen, c);
@@ -163,14 +172,14 @@ void PlayState::gpuReportTimings() {
     const std::string ladder = omk::dekoTakeLadder(vkRen);
     if (!ladder.empty()) std::printf("frame %ld deko3d ladder (GPU ms, mean): %s\n", frameNo, ladder.c_str());
 }
-void PlayState::gpuSlowFrameReport() {}
+void PlayState::OMK_GPU_FN(gpuSlowFrameReport)() {}
 // ...and closed HERE, at the run's end, while the output still reaches the
 // Mac: the static owner alone was not enough (the relaunch after a returning
 // `--bench` run crashed the same way), and its destructor ran past the point
 // where anything it said could be read. Nothing draws after `finish` asks
 // for this report (`playsetup_finish.cpp`); the static owner stays for the
 // run that ends another way.
-void PlayState::gpuFinishReport() {
+void PlayState::OMK_GPU_FN(gpuFinishReport)() {
     if (!g_deko.r) return;
     const auto t0 = std::chrono::steady_clock::now();
     delete g_deko.r;
@@ -181,4 +190,4 @@ void PlayState::gpuFinishReport() {
                 "before the next program loads into this process\n",
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
-void PlayState::gpuVerifyWorldPicture() {}
+void PlayState::OMK_GPU_FN(gpuVerifyWorldPicture)() {}

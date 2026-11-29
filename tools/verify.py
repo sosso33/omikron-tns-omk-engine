@@ -53609,8 +53609,10 @@ def c_licence_headers():
     # `engine/backends/vulkan/shaderblocks.h` (the shaders' blocks, moved out of
     # `vkrender.cpp`); `backends/deko3d/dkshaders.py` carries the tag but is not
     # scanned here (only `.h .cpp .c .inl` under engine/backends)
+    # 721: + `engine/backends/sdl/playgpu_switch.cpp` (the Switch NRO with both
+    # GPU backends, `[OMK] renderer`)
     return (authored, sorted(missing), len(vendored), mislabelled), \
-           (720, [], 10, []), \
+           (721, [], 10, []), \
            "authored source files under tools/, engine/src, engine/tools, " \
            "engine/backends and scripts/; those MISSING the SPDX tag; " \
            "vendored files in engine/third_party; and vendored files wrongly " \

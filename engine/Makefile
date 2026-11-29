@@ -518,9 +518,9 @@ endif
 #            the host's. The daemon is not started here: a stopped VM is
 #            "no toolchain".
 #
-#     make switch            -> build/switch/omk.nro
 #     make switch-release    -> build/switch-release/omk.nro (OMK_RELEASE)
-#     make switch-deko       -> build/switch-deko/omk.nro (deko3d, `todo/deko3d.md`)
+#     make switch            -> build/switch/omk.nro: GLES AND deko3d, `[OMK] renderer` choosing
+#     make switch-deko       -> build/switch-deko/omk.nro (deko3d alone, `todo/deko3d.md`)
 #
 # **Keep it compiling**: `verify.py: engine: switch build`.
 SWITCH_IMAGE ?= devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282

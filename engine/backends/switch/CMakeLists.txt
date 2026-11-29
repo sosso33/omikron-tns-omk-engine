@@ -77,8 +77,21 @@ pkg_check_modules(OMK_SDL2 REQUIRED sdl2)
 # own API, `todo/deko3d.md` (`make switch-deko`). One or the other is linked,
 # as each desktop build links one `playgpu_*.cpp`.
 option(OMK_DEKO3D "draw with deko3d instead of GLES through Mesa (todo/deko3d.md)" OFF)
+# ...or BOTH in one NRO, the run choosing (`playgpu_switch.cpp`, `[OMK]
+# renderer`, options row 8 - the reader's choice of 2026-11-29): `make switch`
+option(OMK_GPU_DUAL "GLES and deko3d both linked, chosen at start (todo/deko3d.md)" ON)
+if(OMK_DEKO3D)
+  set(OMK_GPU_DUAL OFF)
+endif()
 if(OMK_DEKO3D)
   set(OMK_GPU_SRC
+    ${ENGINE}/backends/sdl/playgpu_deko.cpp
+    ${ENGINE}/backends/deko3d/dkrender.cpp)
+elseif(OMK_GPU_DUAL)
+  set(OMK_GPU_SRC
+    ${ENGINE}/backends/sdl/playgpu_switch.cpp
+    ${ENGINE}/backends/sdl/playgpu_gles.cpp
+    ${ENGINE}/backends/gles/glesrender.cpp
     ${ENGINE}/backends/sdl/playgpu_deko.cpp
     ${ENGINE}/backends/deko3d/dkrender.cpp)
 else()
@@ -99,8 +112,12 @@ add_executable(omk_switch
 set_source_files_properties(${ENGINE}/backends/sdl/play.cpp
   PROPERTIES COMPILE_DEFINITIONS "main=omk_play_main")
 target_include_directories(omk_switch PRIVATE ${OMK_SDL2_INCLUDE_DIRS} ${ENGINE}/backends/sdl)
-if(OMK_DEKO3D)
-  target_compile_definitions(omk_switch PRIVATE OMK_DEKO3D=1 SDL_MAIN_HANDLED)
+if(OMK_DEKO3D OR OMK_GPU_DUAL)
+  if(OMK_GPU_DUAL)
+    target_compile_definitions(omk_switch PRIVATE OMK_GPU_DUAL=1 OMK_GLES=1 SDL_MAIN_HANDLED)
+  else()
+    target_compile_definitions(omk_switch PRIVATE OMK_DEKO3D=1 SDL_MAIN_HANDLED)
+  endif()
   # deko3d's DEBUG library on request (`make switch-deko DEKO_DEBUG=1`): every
   # call validated, a fault said through the device's debug callback rather
   # than a silent GPU hang - but its checks cost the CPU, so a measurement
@@ -143,7 +160,7 @@ set(OMK_ROMFS_DEPS ${CMAKE_CURRENT_BINARY_DIR}/romfs.stamp)
 # `backends/deko3d/dkshaders.py` and compiled by devkitPro's `uam` into
 # `romfs:/shaders/<name>.dksh`. Each row: the module's name, its stage, its
 # source, its defines - the Makefile's VK_SHADERS rules, one for one.
-if(OMK_DEKO3D)
+if(OMK_DEKO3D OR OMK_GPU_DUAL)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   find_program(OMK_UAM uam HINTS $ENV{DEVKITPRO}/tools/bin /opt/devkitpro/tools/bin REQUIRED)
   set(VKSH ${ENGINE}/backends/vulkan/shaders)

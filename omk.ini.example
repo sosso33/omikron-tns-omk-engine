@@ -345,6 +345,13 @@
 ; `--res` beats it. Ignored where the device has no size of its own: there
 ; row 2 is the original's, kept by the save.
 ;resolution = auto
+;
+; The SWITCH'S GPU BACKEND, for the NRO that carries both (`make switch`,
+; `todo/deko3d.md`): gles - Mesa's OpenGL ES, the default - or deko3d, the
+; console's own API. Read when the game starts; options row 8 ("Accélération
+; 3D") writes it, taken at the next start. OMK_RENDERER beats it. Ignored
+; everywhere else.
+;renderer = gles
 
 [Restored]
 ; What the 1999 game PLANNED and never shipped - neither an enhancement (the

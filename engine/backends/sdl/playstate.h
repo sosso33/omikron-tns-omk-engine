@@ -1688,6 +1688,49 @@ struct PlayState {
     void gpuSlowFrameReport();                    // ...and on a very slow frame
     void gpuFinishReport();                       // ...and at the end of the run
     void gpuVerifyWorldPicture();                 // --verify on the GPU world's picture
+    int gpuDriverCur = 0;   // options row 8: the running backend's entry, set by `gpuDriverRow`
+#if OMK_GPU_DUAL
+    // THE SWITCH'S TWO BACKENDS IN ONE BUILD (`playgpu_switch.cpp`,
+    // `todo/deko3d.md` "one NRO, both backends"): `playgpu_gles.cpp`'s bodies
+    // under `...Gles`, `playgpu_deko.cpp`'s under `...Deko` (`OMK_GPU_FN`),
+    // the plain names choosing by `gpuDeko` - set from `[OMK] renderer`
+    // (or `OMK_RENDERER`) when the window opens, fixed for the run
+    bool gpuDeko = false;
+    bool gpuWindowBuildGles() const;
+    void gpuOpenWindowGles();
+    void gpuOpenWorldHarnessGles();
+    bool gpuPresentSurfaceGles(const omk::Surface& pic);
+    void gpuPresentVerifyGles(bool& presentedWorld);
+    void gpuPresentOverlayGles(bool& presentedWorld);
+    void gpuPresentWorldGles(bool& presentedWorld);
+    bool gpuWorldOnWindowGles();
+    void gpuOverlayDecisionGles(const char*& keep);
+    void gpuResizeGles(int nw, int nh, bool& ok);
+    bool gpuRelinkLightingGles(bool perPixel, bool shadowMap);
+    bool gpuRetargetGles(int samples, int ss, float up, float ao);
+    bool gpuDriverRowGles(std::vector<std::string>& drivers);
+    void gpuReportTimingsGles();
+    void gpuSlowFrameReportGles();
+    void gpuFinishReportGles();
+    void gpuVerifyWorldPictureGles();
+    bool gpuWindowBuildDeko() const;
+    void gpuOpenWindowDeko();
+    void gpuOpenWorldHarnessDeko();
+    bool gpuPresentSurfaceDeko(const omk::Surface& pic);
+    void gpuPresentVerifyDeko(bool& presentedWorld);
+    void gpuPresentOverlayDeko(bool& presentedWorld);
+    void gpuPresentWorldDeko(bool& presentedWorld);
+    bool gpuWorldOnWindowDeko();
+    void gpuOverlayDecisionDeko(const char*& keep);
+    void gpuResizeDeko(int nw, int nh, bool& ok);
+    bool gpuRelinkLightingDeko(bool perPixel, bool shadowMap);
+    bool gpuRetargetDeko(int samples, int ss, float up, float ao);
+    bool gpuDriverRowDeko(std::vector<std::string>& drivers);
+    void gpuReportTimingsDeko();
+    void gpuSlowFrameReportDeko();
+    void gpuFinishReportDeko();
+    void gpuVerifyWorldPictureDeko();
+#endif
 
     int run(int argc, char** argv);
 };

@@ -322,6 +322,12 @@ struct Settings {
     // 0x0 is `auto` (or unset).
     int resolutionW = 0, resolutionH = 0;
     Source resolutionSource = Source::Default;
+    // `renderer = gles|deko3d`: THE SWITCH'S GPU BACKEND, for the NRO that
+    // carries both (`backends/sdl/playgpu_switch.cpp`, `todo/deko3d.md`) -
+    // read when the window opens, written by options row 8 for the next
+    // start. GLES, the default. `OMK_RENDERER` beats it. Ignored elsewhere.
+    std::string renderer = "gles";
+    Source rendererSource = Source::Default;
 
     // ---- [Restored] - what the 1999 game PLANNED and never shipped ----------
     // Neither an enhancement (the original meant these) nor the remaster's

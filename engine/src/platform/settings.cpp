@@ -250,6 +250,15 @@ Settings resolveSettings(const OptionsFile& ini,
             }
         }
 
+        if (const std::string* w = ini.find(kOmk, "renderer")) {
+            if (*w == "gles" || *w == "deko3d") {
+                s.renderer = *w;
+                s.rendererSource = Settings::Source::Ini;
+            } else {
+                std::fprintf(stderr, "settings: [OMK] renderer = %s is not gles|deko3d - ignored\n", w->c_str());
+            }
+        }
+
         // ---- [Restored], what the original planned and never shipped ------
         takeInt(kRestored, "weather", s.restoredWeather, s.restoredWeatherSource);
         if (s.restoredWeather < 0 || s.restoredWeather > 1) {
