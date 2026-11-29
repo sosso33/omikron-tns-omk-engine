@@ -509,6 +509,22 @@ backend's own to follow (D3).
     TILED VARIANTS (the LIGHTS-bit masks compiled with OMK_TILED), a Switch
     cap of ~4, the loop in fp16 (Maxwell's double rate); then whether `all`
     may raise the lighting to per-pixel under deko3d.
+  * **THE TILED VARIANTS, 2026-11-29 - DONE.** The Switch's CMake compiles
+    `scene_t<mask>` (and `_cut`) for each of the 31 masks with the LIGHTS
+    bit, OMK_TILED with the mask's OMK_NO_<X>; `dkrender.cpp` loads them
+    (`shTVar_`, "the full one and 31 of its 31 variants" on the console - a
+    variant that does not load takes the full one's place) and a lit draw on
+    a tiled pass takes `shTVar_[var | kVarLights]`. NRO 13.4 -> 14.9 MB. The
+    same stand, GPU ms: every light 77 -> **69**, 4 a cluster 41.5 ->
+    **35.5**, the lists empty 30 -> **24.7** - and the three frames
+    BYTE-IDENTICAL to the full module's (0 pixels of 921600 each).
+    What is left over per-vertex's 14.7 with no light listed (~10 ms) is
+    per-pixel lighting itself: under it the set's opaque draws are lit
+    (mode 3) and leave the original's module. NOTE: these runs are NATIVE
+    1280x720 - deko3d does not take the preset's 1.5 upscale (D4b: EASU
+    cost more than it saved without per-pixel lighting); with it the lights
+    would be paid on 2.25x fewer pixels. Next: measure `--upscale 1.5` at 4
+    a cluster and with every light.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side

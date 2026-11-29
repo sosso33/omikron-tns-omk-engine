@@ -550,6 +550,12 @@ private:
     // and its cutout's twin - every block in, the tile loop too - bound for
     // a lit draw on a frame whose tiles are on; the others keep their variant
     DkShader shTiled_{}, shTiledCut_{};
+    // ...and its VARIANTS (`scene_t<mask>`, the masks with the LIGHTS bit):
+    // the tile loop with only the blocks the draw needs, `shVar_`'s rule;
+    // 63 is the full one above. A variant that did not load takes the full
+    // one's place
+    DkShader shTVar_[64][2]{};
+    int tVarsLoaded_ = 0;
     bool tiledOk_ = false;     // the two modules loaded
     bool emitters_ = false;    // `setEmitterLights`
     bool tilesNow_ = false;    // this pass's tiles are bound
@@ -882,6 +888,21 @@ bool DekoRenderer::init(int w, int h) {
     // emitters' lights take the frame's light block's slots, as before
     tiledOk_ = loadShader("scene_tiled.frag", shTiled_) && loadShader("scene_tiled_cut.frag", shTiledCut_);
     if (!tiledOk_) std::printf("deko3d: no tiled modules - the emitters' lights by the nearest slots\n");
+    for (int m = 1; tiledOk_ && m < kVars; m += 2) {
+        shTVar_[m][0] = shTiled_;
+        shTVar_[m][1] = shTiledCut_;
+        if (m == kVars - 1) continue;
+        const std::string n = "scene_t" + std::to_string(m);
+        DkShader a{}, b{};
+        if (loadShader((n + ".frag").c_str(), a) && loadShader((n + "_cut.frag").c_str(), b)) {
+            shTVar_[m][0] = a;
+            shTVar_[m][1] = b;
+            ++tVarsLoaded_;
+        }
+    }
+    if (tiledOk_)
+        std::printf("deko3d: the tiled modules - the full one and %d of its %d variants\n", tVarsLoaded_,
+                    kVars / 2 - 1);
 
     // the descriptors: one array of images, one of samplers
     imgDesc_ = data_.alloc(kMaxImages * sizeof(DkImageDescriptor), DK_IMAGE_DESCRIPTOR_ALIGNMENT);
@@ -1824,7 +1845,7 @@ void DekoRenderer::submitOne(const omk::Draw& d, bool posed, uint32_t poseOff) {
     // frame; an unlit draw skips the loop there, so keeps its variant here)
     const bool tiled = tilesNow_ && push_.lit != 0;
     const DkShader* frag = probe_ == 1 ? &shFsqFrag_
-                         : tiled ? (cut ? &shTiledCut_ : &shTiled_)
+                         : tiled ? &shTVar_[var | kVarLights][cut ? 1 : 0]
                                  : &shVar_[var][cut ? 1 : 0];
     if (frag != lastFrag_ && probe_ != 7) {
         const DkShader* sh[1] = {frag};

@@ -212,6 +212,20 @@ if(OMK_DEKO3D OR OMK_GPU_DUAL)
     string(REPLACE ";" "," dl "${dl}")
     list(APPEND OMK_DKSH_ROWS "scene_v${m}.frag|frag|scene.frag|${dl}"
                               "scene_v${m}_cut.frag|frag|scene.frag|${dl},OMK_LATE_DEPTH")
+    # ...and THE TILED VARIANTS (`todo/deko3d.md` "the tiled lights"): a mask
+    # with the LIGHTS bit, compiled with OMK_TILED too - the tile loop with
+    # only the blocks the draw needs (the full tiled module, `scene_tiled`,
+    # cost 15 ms over per-vertex on the console with no light listed)
+    math(EXPR lit "${m} & 1")
+    if(lit EQUAL 1)
+      if(dl)
+        set(tdl "OMK_TILED,${dl}")
+      else()
+        set(tdl "OMK_TILED")
+      endif()
+      list(APPEND OMK_DKSH_ROWS "scene_t${m}.frag|frag|scene.frag|${tdl}"
+                                "scene_t${m}_cut.frag|frag|scene.frag|${tdl},OMK_LATE_DEPTH")
+    endif()
   endforeach()
   foreach(row ${OMK_DKSH_ROWS})
     string(REPLACE "|" ";" f "${row}")
