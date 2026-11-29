@@ -145,12 +145,18 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
     out.words[1] = static_cast<std::uint32_t>(out.down);
     out.words[2] = static_cast<std::uint32_t>(kLightSlices);
     out.words[3] = static_cast<std::uint32_t>(tile);
+    // `OMK_TILE_CAP=N`, an INSTRUMENT (0..kTileCap): fewer lights a cluster,
+    // the nearest it kept - what a smaller cap costs and shows on a weak GPU
+    // (the Switch, `todo/deko3d.md` "the tiled lights"); 0 the tiled module
+    // with every list empty, its own cost alone
+    static const long capEnv = std::clamp(envInt("OMK_TILE_CAP", kTileCap), 0L, static_cast<long>(kTileCap));
+    const std::size_t cap = static_cast<std::size_t>(capEnv);
     for (std::size_t t = 0; t < tiles; ++t) {
         const auto b = sorted.begin() + first[t];
         std::size_t n = first[t + 1] - first[t];
-        if (!loose && n > static_cast<std::size_t>(kTileCap)) {
-            std::nth_element(b, b + kTileCap, b + static_cast<std::ptrdiff_t>(n));
-            n = static_cast<std::size_t>(kTileCap);
+        if (!loose && n > cap) {
+            std::nth_element(b, b + static_cast<std::ptrdiff_t>(cap), b + static_cast<std::ptrdiff_t>(n));
+            n = cap;
             ++out.full;
         }
         out.words[4 + 2 * t] = static_cast<std::uint32_t>(out.words.size());

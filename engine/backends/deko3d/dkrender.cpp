@@ -48,9 +48,11 @@
 #include "o3de/texpack.h"
 #include "o3de/fsrcon.h"
 #include "o3de/colourgrade.h"
+#include "o3de/lighttiles.h"
 #include "formats/ktx2.h"
 #include "ui/surface.h"
 #include "platform/env.h"
+#include "platform/events.h"
 #include "../vulkan/shaderblocks.h"
 
 #include <algorithm>
@@ -85,8 +87,16 @@ constexpr uint32_t kUboAlign     = DK_UNIFORM_BUF_ALIGNMENT;
 
 // the bindings after `dkshaders.py`'s flattening (set * 6 + binding)
 constexpr uint32_t kUboPush = 0, kUboShadow = 6, kUboLights = 8;     // scene.frag sets 1.0 / 1.2
-constexpr uint32_t kTexTex = 0, kTexEmis = 1, kTexRefl = 2, kTexShadow = 7;
+constexpr uint32_t kTexTex = 0, kTexEmis = 1, kTexRefl = 2, kTexNmap = 3, kTexShadow = 7;
 constexpr uint32_t kSsboPose = 12;                                   // scene.vert set 2.0
+constexpr uint32_t kSsboPoints = 9, kSsboTiles = 10;                 // scene.frag set 1.3 / 1.4 (OMK_TILED)
+
+// THE TILED POINT LIGHTS' REGIONS (`o3de/lighttiles.h`, Vulkan's two halves):
+// words a pass's lists may take - the frame's camera, then the water
+// reflection's (its two levels a quarter each). Qalisar's neon street at
+// 1280x720 lists ~79k words (185 lights, 40x22 tiles x 16 slices), so 512k
+// is six times that; past it the frame's point lights go, said once
+constexpr uint32_t kTileWordsDk = 1u << 19;
 
 // the fixed image descriptors; a pool texture takes the next free one
 enum : uint32_t { kImgWhite = 0, kImgBlack = 1, kImgFlat = 2, kImgColour = 3, kImgSurface = 4,
@@ -300,8 +310,12 @@ public:
     }
     bool drawsPixelLights() const override { return true; }
     int maxPixelLights() const override { return omk::View::kMaxGpuLights; }
-    bool setEmitterLights(bool) override { return true; }   // the points ride in the frame's light block
+    // the emitters' lights: the nearest in the frame's light block - or, on
+    // (`setEmitterLights`) with the tiled modules loaded, ALL of them TILED
+    // (`o3de/lighttiles.h`, Vulkan's way, `todo/deko3d.md` "the tiled lights")
+    bool setEmitterLights(bool on) override { emitters_ = on; return true; }
     bool drawsEmitterLights() const override { return true; }
+    bool tilesLights() const override { return emitters_ && tiledOk_; }
     bool setBodyTint(bool) override { return true; }       // the pose block carries it
     bool drawsBodyTint() const override { return true; }
     // the wet floors, the mist, the 3D rain: the shader's - and THE WATER
@@ -497,6 +511,11 @@ private:
         Alloc pose;
         uint32_t poseUsed = 0;
         std::map<std::pair<const float*, const float*>, uint32_t> poseCache;   // a body's block this frame
+        // THE TILED POINT LIGHTS (storage buffers 9 and 10): the frame's
+        // points, and the passes' tile lists in two regions of
+        // `kTileWordsDk` - the slot's own, as the CPU writes them each
+        // frame; made at the first frame that tiles (`tileBuffers`)
+        Alloc points, tiles;
     };
     Slot slots_[kMaxSlots];
     int nSlots_ = 2, slot_ = 0;
@@ -527,6 +546,21 @@ private:
     float secondY_ = 0.0f;
     // the second level's x origin: the render width's half, rounded up (Vulkan's `reflHalfW`)
     int reflHalfW() const { return (rs(w_) + 1) / 2; }
+    // THE TILED POINT LIGHTS (Vulkan's, `o3de/lighttiles.h`): `scene_tiled`
+    // and its cutout's twin - every block in, the tile loop too - bound for
+    // a lit draw on a frame whose tiles are on; the others keep their variant
+    DkShader shTiled_{}, shTiledCut_{};
+    bool tiledOk_ = false;     // the two modules loaded
+    bool emitters_ = false;    // `setEmitterLights`
+    bool tilesNow_ = false;    // this pass's tiles are bound
+    bool tilesTold_ = false, tilesOverTold_ = false, tilesNoMemTold_ = false;
+    omk::LightTiles tiles_, tilesRefl_;
+    Heap tileHeap_;            // the slots' points and tiles, apart from the data heap
+    bool tileBuffers();        // the slot's two buffers, made on first use
+    // the reflection's region, and its share of it: the second level's the
+    // region's second half (Vulkan's `reflTilesAt` / `reflTilesCap`)
+    uint32_t reflTilesAt() const { return kTileWordsDk + (second_ ? kTileWordsDk / 2 : 0); }
+    uint32_t reflTilesCap() const { return twoRefl_ ? kTileWordsDk / 2 : kTileWordsDk; }
     bool reflMade_ = false;
     DkImage refl_{};
     Alloc reflMem_;
@@ -804,6 +838,11 @@ bool DekoRenderer::init(int w, int h) {
     cached_.init(dev_, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached, kCachedBlock, "readback");
     images_.init(dev_, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, kImageBlock, "image");
     code_.init(dev_, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code, kCodeBlock, "code");
+    // the tiled lights' (`tileBuffers`): a slot's points and two regions of
+    // tiles in one block of their own, made only when a frame tiles
+    tileHeap_.init(dev_, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached,
+                   alignUp(omk::kMaxPoints * sizeof(GpuLightStd140) + kTileWordsDk * 4 * 2 + 0x1000,
+                           DK_MEMBLOCK_ALIGNMENT), "tiles");
 
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev_);
@@ -839,6 +878,10 @@ bool DekoRenderer::init(int w, int h) {
         if (!loadShader((n + ".frag").c_str(), shVar_[m][0]) || !loadShader((n + "_cut.frag").c_str(), shVar_[m][1]))
             return false;
     }
+    // THE TILED MODULES (`scene.frag` -DOMK_TILED): without them the
+    // emitters' lights take the frame's light block's slots, as before
+    tiledOk_ = loadShader("scene_tiled.frag", shTiled_) && loadShader("scene_tiled_cut.frag", shTiledCut_);
+    if (!tiledOk_) std::printf("deko3d: no tiled modules - the emitters' lights by the nearest slots\n");
 
     // the descriptors: one array of images, one of samplers
     imgDesc_ = data_.alloc(kMaxImages * sizeof(DkImageDescriptor), DK_IMAGE_DESCRIPTOR_ALIGNMENT);
@@ -1025,7 +1068,7 @@ DekoRenderer::~DekoRenderer() {
     if (cb_) dkCmdBufDestroy(cb_);
     if (upCb_) dkCmdBufDestroy(upCb_);
     if (queue_) dkQueueDestroy(queue_);
-    data_.destroy(); cached_.destroy(); images_.destroy(); code_.destroy();
+    data_.destroy(); cached_.destroy(); images_.destroy(); code_.destroy(); tileHeap_.destroy();
     if (dev_) dkDeviceDestroy(dev_);
 }
 
@@ -1259,6 +1302,10 @@ void DekoRenderer::bindFrameState(const DkImageView* target) {
     const uint32_t samp = sampler();
     dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexEmis, dkMakeTextureHandle(kImgBlack, samp));
     boundEmis_ = kImgBlack;
+    // ...the tiled module's NORMAL MAP: the flat one, ALPHA 0 - "none" (the
+    // Switch's pack carries no normal maps; the relief, if asked, reads the
+    // texture's brightness)
+    dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexNmap, dkMakeTextureHandle(kImgFlat, samp));
     // the WATER REFLECTION drawn this frame, read by the frame's pass (never
     // by its own); black otherwise
     dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexRefl,
@@ -1267,6 +1314,30 @@ void DekoRenderer::bindFrameState(const DkImageView* target) {
     dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexShadow,
                         dkMakeTextureHandle(shadowLive_ ? kImgShadow : kImgBlack, kSampClamp));
     lastBlend_ = -1;
+}
+
+// THE TILED POINT LIGHTS' BUFFERS: the slot's points and its two regions of
+// tiles, made the first time the slot tiles (Vulkan makes its own only under
+// the emitters' lights, too - 32 MB there, ~4.2 MB here); a failure turns the
+// tiles off for good, said once, and the emitters' lights go back to the slots
+bool DekoRenderer::tileBuffers() {
+    Slot& sl = cur();
+    if (sl.points && sl.tiles) return true;
+    if (!sl.points) sl.points = tileHeap_.alloc(omk::kMaxPoints * sizeof(GpuLightStd140), 256);
+    if (!sl.tiles) sl.tiles = tileHeap_.alloc(kTileWordsDk * 4 * 2, 256);
+    if (sl.points && sl.tiles) {
+        // an empty region (0 across) until a pass bins one
+        std::memset(sl.tiles.cpu(), 0, 16);
+        std::memset(static_cast<char*>(sl.tiles.cpu()) + kTileWordsDk * 4, 0, 16);
+        return true;
+    }
+    tiledOk_ = false;
+    if (!tilesNoMemTold_) {
+        tilesNoMemTold_ = true;
+        std::printf("deko3d: the tiled lights' buffers could not be made - the emitters' lights by the "
+                    "nearest slots from the next frame\n");
+    }
+    return false;
 }
 
 void DekoRenderer::begin(const omk::View& view) {
@@ -1352,7 +1423,67 @@ void DekoRenderer::begin(const omk::View& view) {
     }
     ub.streakN[0] = static_cast<float>(ns);
     ub.streakN[1] = view.streaks;
+    // THE TILED POINT LIGHTS (`o3de/lighttiles.h`), Vulkan's `begin` step for
+    // step: every one the frame keeps, binned for THIS camera at the render
+    // size. The reflection pass begins first and the frame's last; the
+    // points are written by the frame's (the list runs after both, so both
+    // read them), the reflection's tiles into the second region, binned for
+    // ITS camera (its floors' pass at half size, the second level in the
+    // region's second half with its x origin above the tile's size)
     ub.tiles = 0;
+    tilesNow_ = false;
+    static const bool reflUnlit = omk::envFlag("OMK_REFL_UNLIT");   // Vulkan's instrument
+    if (tiledOk_ && emitters_ && !view.points.empty() && tileBuffers()) {
+        Slot& sl = cur();
+        const std::size_t np = std::min<std::size_t>(view.points.size(), static_cast<std::size_t>(omk::kMaxPoints));
+        const std::span<const omk::View::GpuLight> pts(view.points.data(), np);
+        omk::RCamera bc = view.cam;
+        bc.w = view.letterboxed() ? view.vw : w_;
+        bc.h = view.letterboxed() ? view.vh : h_;
+        uint32_t at = 0, cap = kTileWordsDk;
+        const omk::LightTiles* lt = nullptr;
+        if (reflectingNow_ && reflUnlit) {
+            at = reflTilesAt();
+            std::memset(static_cast<char*>(sl.tiles.cpu()) + at * 4, 0, 16);   // 0 across: no lights
+        } else if (reflectingNow_) {
+            const int hd = reflHalf_ ? 2 : 1;
+            omk::binLights(bc, (rs(bc.w) + hd - 1) / hd, (rs(bc.h) + hd - 1) / hd, pts, tilesRefl_);
+            if (second_ && tilesRefl_.words.size() > 3)
+                tilesRefl_.words[3] |= static_cast<std::uint32_t>(reflHalfW()) << 16;
+            at = reflTilesAt();
+            cap = reflTilesCap();
+            lt = &tilesRefl_;
+        } else {
+            auto* gp = static_cast<GpuLightStd140*>(sl.points.cpu());
+            for (std::size_t i = 0; i < np; ++i) {
+                const auto& l = view.points[i];
+                for (int k = 0; k < 3; ++k) { gp[i].posA[k] = l.pos[k]; gp[i].dirB[k] = l.dir[k]; gp[i].colourI[k] = l.colour[k]; }
+                gp[i].posA[3] = l.radiusA; gp[i].dirB[3] = l.radiusB; gp[i].colourI[3] = l.intensity;
+            }
+            omk::binLights(bc, rs(bc.w), rs(bc.h), pts, tiles_);
+            lt = &tiles_;
+        }
+        const bool fits = !lt || lt->words.size() <= cap;
+        if (lt && fits) std::memcpy(static_cast<char*>(sl.tiles.cpu()) + at * 4, lt->words.data(), lt->words.size() * 4);
+        if (fits) {
+            dkCmdBufBindStorageBuffer(cb_, DkStage_Fragment, kSsboPoints, sl.points.gpu(), sl.points.size);
+            dkCmdBufBindStorageBuffer(cb_, DkStage_Fragment, kSsboTiles, sl.tiles.gpu() + at * 4, cap * 4);
+            ub.tiles = 1;
+            tilesNow_ = true;
+        } else if (!tilesOverTold_) {
+            tilesOverTold_ = true;   // said, never silent: every point light goes with it
+            std::printf("deko3d: the tiled lights' lists (%zu words) past the region's %u - the point lights "
+                        "off this pass\n", lt->words.size(), cap);
+        }
+        if (!reflectingNow_ && !tilesTold_) {
+            tilesTold_ = true;
+            omk::event("remaster.tiles", {{"lights", static_cast<long>(np)}, {"listed", tiles_.listed},
+                                          {"full", tiles_.full}, {"tile", tiles_.tile}});
+            std::printf("deko3d: the tiled point lights - %zu lights over %dx%d tiles of %d px, %ld listed, "
+                        "%d tiles full (a REMASTER feature)\n", np, tiles_.across, tiles_.down, tiles_.tile,
+                        tiles_.listed, tiles_.full);
+        }
+    }
     litCount_ = n;
     ShadowUbo sb{};
     sb.texel = 1.0f / static_cast<float>(kShadowSide);
@@ -1660,7 +1791,7 @@ void DekoRenderer::submitOne(const omk::Draw& d, bool posed, uint32_t poseOff) {
         push_.texScaleU = bound ? bound->su : 1.0f;
         push_.texScaleV = bound ? bound->sv : 1.0f;
     }
-    push_.lit = litCount_ > 0 ? d.lit : 0;
+    push_.lit = litCount_ > 0 || tilesNow_ ? d.lit : 0;
     // THE FOG's two exclusions - `renderer.cpp`'s rule, Vulkan's
     push_.fogStart = 0.0f;
     push_.fogEnd = 0.0f;
@@ -1688,7 +1819,13 @@ void DekoRenderer::submitOne(const omk::Draw& d, bool posed, uint32_t poseOff) {
     if (push_.caster != 0 && var != kVars - 1) var &= ~kVarShadow;   // `litness()` is 1 on a caster
     const bool orig = var == 0;
     const bool cut = d.cutout && k == 0 && probe_ != 2;
-    const DkShader* frag = probe_ == 1 ? &shFsqFrag_ : &shVar_[var][cut ? 1 : 0];
+    // ...and a LIT draw on a pass whose tiles are on: the tiled module (every
+    // block, and the tile loop - Vulkan binds it for every draw of such a
+    // frame; an unlit draw skips the loop there, so keeps its variant here)
+    const bool tiled = tilesNow_ && push_.lit != 0;
+    const DkShader* frag = probe_ == 1 ? &shFsqFrag_
+                         : tiled ? (cut ? &shTiledCut_ : &shTiled_)
+                                 : &shVar_[var][cut ? 1 : 0];
     if (frag != lastFrag_ && probe_ != 7) {
         const DkShader* sh[1] = {frag};
         dkCmdBufBindShaders(cb_, DkStageFlag_Fragment, sh, 1);

@@ -471,6 +471,44 @@ backend's own to follow (D3).
     to deko3d and saved - "written to .../dual-omk.ini; taken at the next
     start"; the second start chose deko3d ("[OMK] renderer") and row 8
     read `deko3d - Tegra X1 (deko3d)`.
+* **THE TILED LIGHTS, 2026-11-29 - BUILT, MEASURED, TOO DEAR AS THEY
+  STAND.** Why: the reader's "neon reflections faint or missing against
+  Vulkan" - the pink pool under Qalisar's "?" sign is the curated surfaces'
+  POINT lights, which reach the set only under per-pixel lighting, and the
+  Switch's tier caps `all` at per-vertex (GLES froze there with 60 lights a
+  pixel; `switch-port.md` §4). `dkrender.cpp` now loads `scene_tiled` /
+  `scene_tiled_cut` (in the romfs since D0, never loaded), says
+  `tilesLights()` under `setEmitterLights`, and in `begin` bins
+  `View::points` (`omk::binLights`, Vulkan's) for the pass's camera - the
+  frame's into region 0, the water / floor reflection's (and the second
+  level's, its x origin in word 3) into region 1 - storage buffers 9 and 10,
+  per slot, in a heap of their own (`tileHeap_`, ~4.2 MB a slot, made at the
+  first frame that tiles); a LIT draw on such a pass takes the tiled module,
+  the others keep their variant; texture 3 the flat normal map. Instrument:
+  `OMK_TILE_CAP=N` (`lighttiles.cpp`, 0..64 lights a cluster).
+  * Qalisar's neon stand (`save-appart`, night, 1280x720, handheld, the
+    card's remaster preset, `--lighting perpixel` unless said), the plan
+    run by itself (`bench/plan.txt`, `!` lines), GPU ms a frame:
+
+    | run | GPU |
+    |---|---|
+    | tiles, every light (185 lights, 50877 listed - the Mac's count exactly) | 76-77 |
+    | ... `--relief 0` | 77 (the frame identical: 0 pixels) |
+    | tiles, lists EMPTY (`OMK_TILE_CAP=0`) - the module alone | 30 |
+    | tiles, 4 a cluster (`OMK_TILE_CAP=4`, 34842 listed) | 41-42 |
+    | no tiles, the 60 nearest a pixel (`OMK_NO_TILES=1`) | 116-119 |
+    | per-vertex (today's tier) | 14.7 |
+
+  * The picture: the pool is there - the floor and the pillar magenta, as
+    the Mac's Vulkan draws it; 4 a cluster looks the same at a glance (87640
+    pixels of 921600 apart by more than 24 levels: the falloff's edges).
+    The 60-nearest way is what froze GLES: 117 ms here.
+  * So the cost is in two parts: the full module (+15 ms over per-vertex
+    with no light listed - every block in, where the variants leave them
+    out) and the lights' loop (+11 ms at 4, +47 at 64). Open, in order:
+    TILED VARIANTS (the LIGHTS-bit masks compiled with OMK_TILED), a Switch
+    cap of ~4, the loop in fp16 (Maxwell's double rate); then whether `all`
+    may raise the lighting to per-pixel under deko3d.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side

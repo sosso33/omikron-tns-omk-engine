@@ -839,6 +839,38 @@ all off by default.
 
 ## 4. What waits on the reader
 
+* **THE READER'S REPORT, 2026-11-29: "les reflets des néons semblent
+  particulièrement faibles, voire inexistants, comparé à Vulkan (Qalisar)"**
+  - on the console (the GLES build, most likely). Not reproduced yet: the
+  Mac's GLES and Vulkan (`--world-vulkan`, the pack of `omk.conf`, 1280x720)
+  at three Qalisar stands (`--area 101 --stand 15516,0,-10182,270`, `,180`,
+  `15300,0,-10050,270`) draw the floors' reflections alike (the lower half's
+  mean 8.8 / 9.2 and 13.9 / 14.5), and the console's own GLES and deko3d
+  shots at the neon street (`OMK_BENCH_SHOTS`, the gate run) look as the
+  Mac's Vulkan there. Waiting on the reader for the place (a stand or a
+  photo), the backend, and which Vulkan machine it is laid beside.
+  **Most likely cause, found 2026-11-29** (the reader, on the Mac at
+  `15300,0,-10050,270`: "la lumière rose du néon se voyait au sol avant"):
+  the pink POOL on the floor under the "?" sign is the curated surfaces'
+  POINT lights, which reach the set only under PER-PIXEL lighting - and the
+  Switch's tier (§3, "THE SWITCH'S SETTINGS") caps `all` at per-vertex since 2026-11-26 (the
+  Qalisar freeze, 60 point lights a pixel). Not a code regression: at that
+  stand, GLES at `07ea95e` (before the tier) and at `2ce118a` under
+  `--remaster` alone differ by 618 of 921600 pixels (the crowd), Vulkan
+  draws the same, no pink on the floor; `--lighting perpixel` floods it
+  magenta on both. The Mac comparisons above ran without per-pixel
+  lighting; the reader's earlier sessions ran `--enhance-all`, which turns it
+  on. Open: whether the Switch can afford per-pixel lighting with fewer
+  lights (the tiled list, or a cap), or the neon pools some other way.
+  **And "Qalisar much brighter on the Switch"** (the reader's photo,
+  2026-11-29, a daylit haze over the grass): the run loaded
+  `games-resto.bin` slot 2, whose clock is 3084976 - PHASE 3, the night's
+  end, 8.6 real minutes from phase 0 (1 unit ~ 1 ms). Qalisar is one of the
+  areas whose ambient floor follows the clock (`daynight.h`): the Mac's GLES
+  there at 3084976 / 3400000 / 300000 draws fog 93 93 87 / 157 167 135 /
+  162 182 161 and the street hazes to day, as the photo. `save-appart.bin`
+  (clock 2566060, phase 2, fog 19 10 38) is the night the Mac shots showed.
+  So the game's own day, not a Switch fault - compare at one clock.
 * **The console: the reader HAS one** (2026-11-25) - an early model, booted
   through the **RCM exploit** (fusée-gelée), so an unpatched **Erista**
   (Tegra X1 T210, the 1020 MHz / 307-768 MHz GPU figures of §1, not
