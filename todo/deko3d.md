@@ -590,6 +590,37 @@ backend's own to follow (D3).
     the exhaustive table is the proof. Vulkan's SPIR-V is byte-identical
     (glslc -O, plain and OMK_RCAS_LITE, against HEAD). The upscale keeps
     `present_lite` / `present`, `raw` keeps `present`.
+  * **THE GATE AGAIN, 2026-11-29 (`8939434`, the variants and the float
+    present) - STILL NOT MET.** Both NROs built from that HEAD, the same
+    four places, 13 steps (original, remaster, each of the ten strengths
+    off, the pack alone), deko3d with the ladder. GPU ms, GLES / deko3d:
+
+    | step | Anekbah | Jaunpur canal | Qalisar neon | Qalisar walkway |
+    |---|---|---|---|---|
+    | original | 5.4 / 5.6 | 8.4 / **7.5** | 7.1 / **6.3** | 5.4 / 6.5 |
+    | remaster | 9.1 / 11.3 | 17.1 / 20.0 | 13.7 / 16.2 | 13.3 / 17.7 |
+    | ... ao off | 9.1 / 11.2 | 17.2 / 19.9 | 14.2 / 16.3 | 13.7 / 17.8 |
+    | ... bloom off | 9.2 / 11.2 | 17.4 / 20.0 | 14.1 / 16.8 | 13.8 / 18.6 |
+    | ... bodylight off | 9.3 / 11.3 | 17.1 / 20.3 | 14.1 / 16.5 | 14.0 / 18.2 |
+    | ... floors off | 9.2 / 11.4 | 17.4 / 20.1 | 11.0 / 12.4 | 9.3 / 12.0 |
+    | ... fxlight off | 9.0 / 11.5 | 17.0 / 19.6 | 13.0 / 15.1 | 12.9 / 16.7 |
+    | ... mist off | 8.2 / 10.1 | 16.0 / 18.3 | 13.3 / 15.5 | 13.4 / 17.6 |
+    | ... rain3d off | 9.6 / 11.4 | 17.4 / 20.2 | 14.8 / 16.6 | 13.8 / 19.3 |
+    | ... relief off | 9.2 / 11.2 | 17.1 / 20.3 | 14.4 / 16.5 | 14.6 / 18.9 |
+    | ... water off | 9.1 / 11.2 | 12.3 / 14.3 | 14.3 / 16.6 | 14.3 / 18.3 |
+    | ... wet off | 9.2 / 11.4 | 17.5 / 20.1 | 14.4 / 17.1 | 14.1 / 18.8 |
+    | the pack alone | 8.4 / 10.2 | 10.8 / 12.5 | 9.3 / 10.8 | 7.9 / 10.6 |
+
+    deko3d is ahead on GPU time in two rows (the original at the canal and
+    at the neon street) and behind by 1.5-4.5 ms everywhere else - from
+    ~2x in the remaster (2026-11-28) to 1.15-1.35x. The WORK median, the
+    frame as played, is another story: GLES sits on the refresh (16.6 /
+    33.3 ms) where deko3d does not, so the remaster plays at 11.6 / 20.2 /
+    16.5 / 18.0 ms on deko3d against 16.6 / 33.3 / 16.7 / 16.7 on GLES -
+    ahead but at the walkway. The gate as written is the GPU column. The
+    pictures (`OMK_BENCH_SHOTS`, neon street, steps 1 and 2) are the same
+    frame but for the walkers. Still in deko3d's frame: the post-pass
+    (~2.9 ms in the remaster) and the reflection (5-6 ms at the walkway).
   * A reader's report, 2026-11-29: "the options always show OpenGL as the
     graphics API, even on the deko3d build" (the sneak's options). Run on
     the console, the deko3d NRO's video page reads `[Accélération 3D|deko3d
