@@ -286,7 +286,7 @@ void PlayState::remasterSetup() {
             // the brightness elsewhere
             omk::texturePack().setNormals(true);
             std::printf("relief: %.2f - a REMASTER feature: the textures' relief under the emitters' lights, "
-                        "%zu normal maps in the pack (the brightness elsewhere), drawn by Vulkan only\n",
+                        "%zu normal maps in the pack (the brightness elsewhere), drawn by Vulkan and deko3d\n",
                         static_cast<double>(relief), omk::texturePack().normalMaps());
         }
         if (fxLight > 0.0f)
