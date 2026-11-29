@@ -210,7 +210,7 @@ int PlayState::setupSession() {
     restoredWeather = restoreWeatherFlag >= 0 ? restoreWeatherFlag != 0 : settings.restoredWeather != 0;
     // Row 7. Per pixel ALSO widens who receives: the engine lights the
     // procedural crowd and nothing else, and this lets every character.
-    lighting = enh(lightingFlag, settings.lighting, omk::kAllLighting);
+    lighting = enh(lightingFlag, settings.lighting, omk::allLighting(settings));   // the platform's `all`, by its renderer
     if (lighting > 0)
         std::printf("lighting: per pixel - an ENHANCEMENT the original never had "
                     "(it lights the crowd alone, per vertex); every character receives\n");

@@ -35,8 +35,7 @@ void PlayState::gpuVerifyWorldPicture() { gpuDeko ? gpuVerifyWorldPictureDeko() 
 
 void PlayState::gpuOpenWindow() {
     const char* env = omk::envStr("OMK_RENDERER");
-    const std::string want = env && *env ? std::string(env) : settings.renderer;
-    gpuDeko = want == "deko3d";
+    gpuDeko = omk::dekoChosen(settings);   // the rule `all`'s lighting follows too (settings.h)
     std::printf("renderer: %s chosen (%s) - one NRO, both backends; options row 8 or [OMK] renderer "
                 "changes it for the next start\n", gpuDeko ? "deko3d" : "GLES",
                 env && *env ? "OMK_RENDERER" : settings.rendererSource == omk::Settings::Source::Ini

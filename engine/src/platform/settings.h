@@ -267,6 +267,12 @@ struct Settings {
     // brought up by AMD FSR 1 (`Renderer::setUpscale`), 1..3. 1 = off.
     float  upscale = 1.0f;
     Source upscaleSource = Source::Default;
+    // `dynamicupscale = 0|1`: THE UPSCALE MADE DYNAMIC - `upscale` the most a
+    // frame is brought up, each frame's chosen from the GPU's time
+    // (`Renderer::setUpscaleDynamic`, deko3d only). Unset: on where the
+    // Switch's tier takes the preset's upscale for per-pixel lighting
+    int    dynamicUpscale = 0;
+    Source dynamicUpscaleSource = Source::Default;
     // `preload = M`: THE PRELOAD RADIUS - the sets behind every door within M
     // metres (two hops: an airlock and what is beyond it) prepared on a thread
     // and their textures put on the GPU ahead, released past M + 10. 0 off.
@@ -516,15 +522,28 @@ inline constexpr int kMaxOptionClipMetres = 200;
 // ms paced at 60 jitters where 30 - the original's - holds.
 #if defined(__SWITCH__)
 inline constexpr int kAllShadowQuality = 1;   // fitted, not mapped
-inline constexpr int kAllLighting      = 0;   // per vertex, the engine's own
+inline constexpr int kAllLighting      = 0;   // per vertex, the engine's own - under GLES
+// ...and under DEKO3D per pixel: its TILED lights (`todo/deko3d.md` "the
+// tiled lights"), 4 a cluster (`kTileCapPlatform`), the picture upscaled -
+// Qalisar's neon street 28.7 ms of GPU in handheld, the neons' pools drawn
+inline constexpr int kAllLightingDeko  = 1;
 inline constexpr int kAllUnlimitedDraw = 0;   // the options' distance and its fog
 inline constexpr int kAllFrameRate     = 30;
 #else
 inline constexpr int kAllShadowQuality = kMaxShadowQuality;
 inline constexpr int kAllLighting      = kMaxLighting;
+inline constexpr int kAllLightingDeko  = kMaxLighting;
 inline constexpr int kAllUnlimitedDraw = kMaxUnlimitedDraw;
 inline constexpr int kAllFrameRate     = kMaxFrameRate;
 #endif
+// The Switch's GPU backend for this run - `OMK_RENDERER`, else `[OMK]
+// renderer` (`playgpu_switch.cpp` opens it by the same rule) - and the
+// lighting `all` raises to under it
+inline bool dekoChosen(const Settings& s) {
+    const char* e = std::getenv("OMK_RENDERER");
+    return e && *e ? std::string(e) == "deko3d" : s.renderer == "deko3d";
+}
+inline int allLighting(const Settings& s) { return dekoChosen(s) ? kAllLightingDeko : kAllLighting; }
 
 // Apply them, leaving anything an explicit key already set alone.
 // THE REMASTER PRESET'S STRENGTHS (`[Remaster] dir` / `--remaster DIR`): what
@@ -593,7 +612,7 @@ inline void applyMaxEnhancements(Settings& s) {
     take(s.textureFilter, kMaxTextureFilter, s.textureFilterSource);
     take(s.anisotropy,    kMaxAnisotropy,    s.anisotropySource);
     take(s.shadowQuality, kAllShadowQuality, s.shadowQualitySource);
-    take(s.lighting,      kAllLighting,      s.lightingSource);
+    take(s.lighting,      allLighting(s),    s.lightingSource);   // (the renderer key read first)
     // NOT `s.supersample`: the one enhancement asked for by name only (above).
     take(s.uiScaling,     kMaxUiScaling,     s.uiScalingSource);
     take(s.textScaling,   kMaxTextScaling,   s.textScalingSource);

@@ -51,6 +51,14 @@ inline constexpr float kSliceNear = 50.0f, kSliceFar = 20000.0f;   // view depth
 // the slice of a view depth (the shader's own formula, `scene.frag`)
 int depthSlice(float z);
 inline constexpr int kTileCap = 64;       // lights a cluster at most, the nearest IT
+// ...and the PLATFORM's: on the Switch 4 - Qalisar's neon street 69 -> 35.5
+// ms of GPU at 1280x720 handheld (deko3d), the pools the same at a glance
+// (`todo/deko3d.md` "the tiled lights"); `OMK_TILE_CAP` overrides either
+#if defined(__SWITCH__)
+inline constexpr int kTileCapPlatform = 4;
+#else
+inline constexpr int kTileCapPlatform = kTileCap;
+#endif
 inline constexpr int kMaxPoints = 4096;   // View::points at most
 
 struct LightTiles {

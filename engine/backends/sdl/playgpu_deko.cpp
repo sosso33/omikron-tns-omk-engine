@@ -76,12 +76,42 @@ void PlayState::OMK_GPU_FN(gpuOpenWindow)() {
     // 8.5 native, remaster 16.6 against 15.1) - so the preset's 1.5
     // (`kPresetUpscale`, the Switch's for GLES) is not taken here. A value set
     // by hand - `--upscale`, `[Remaster] upscale`, OMK's menu - still is.
-    if (upscale > 1.0f && upscaleFlag < 0.0f && settings.upscaleSource != omk::Settings::Source::Ini) {
+    // UNDER PER-PIXEL LIGHTING it is taken (`todo/deko3d.md` "the tiled
+    // lights"): the lights are paid a pixel, and Qalisar's neon street went
+    // 35.5 -> 28.7 ms of GPU upscaled, at 4 lights a cluster
+    if (upscale > 1.0f && upscaleFlag < 0.0f && settings.upscaleSource != omk::Settings::Source::Ini && lighting > 0) {
+        std::printf("deko3d: the preset's upscale x%.2f taken - per-pixel lighting is paid a pixel "
+                    "(todo/deko3d.md \"the tiled lights\")\n", static_cast<double>(upscale));
+    } else if (upscale > 1.0f && upscaleFlag < 0.0f && settings.upscaleSource != omk::Settings::Source::Ini) {
         std::printf("deko3d: the preset's upscale x%.2f not taken - native is faster here (todo/deko3d.md D4b); "
                     "--upscale or [Remaster] upscale sets one\n", static_cast<double>(upscale));
         upscale = 1.0f;
     }
     remasterConfigure(*r);   // the remaster's (`backends/remaster/`): the upscale, before `init`, as Vulkan's and GLES's
+    // THE DYNAMIC UPSCALE (`todo/deko3d.md`): the factor above the MOST a
+    // frame is brought up; each frame's chosen so the GPU's time stays near
+    // `kDynUpscaleBudget` of the frame's period - native where that fits.
+    // Its flag, its key, else on where the preset's upscale was taken for
+    // per-pixel lighting (the Switch's tier above)
+    {
+        const bool presetForLights = upscale > 1.0f && upscaleFlag < 0.0f &&
+                                     settings.upscaleSource != omk::Settings::Source::Ini && lighting > 0;
+        const bool dyn = dynamicUpscaleFlag >= 0 ? dynamicUpscaleFlag != 0
+                       : settings.dynamicUpscaleSource == omk::Settings::Source::Ini ? settings.dynamicUpscale != 0
+                       : presetForLights;
+        constexpr float kDynUpscaleBudget = 0.85f;   // the GPU's share of a frame's period: the CPU's work and the swap beside it
+        const int fps = frameRate > 0 ? frameRate : 30;
+        // (`OMK_DYN_TARGET=MS`, an INSTRUMENT: the target itself - to watch the
+        // factor move where the place's own time sits inside the band)
+        const long forced = omk::envInt("OMK_DYN_TARGET", 0);
+        const float target = forced > 0 ? static_cast<float>(forced)
+                                        : kDynUpscaleBudget * 1000.0f / static_cast<float>(fps);
+        if (dyn && upscale > 1.0f && r->setUpscaleDynamic(target))
+            std::printf("deko3d: the upscale DYNAMIC - each frame's from x1 to x%.2f, the GPU's time held near %.1f ms "
+                        "(%.0f%% of %d fps); [Remaster] dynamicupscale or --dynamic-upscale 0 fixes it\n",
+                        static_cast<double>(upscale), static_cast<double>(target),
+                        static_cast<double>(kDynUpscaleBudget) * 100.0, fps);
+    }
     if (r->init(dispW, dispH)) {
         vkRen = r;
         g_deko.r = r;

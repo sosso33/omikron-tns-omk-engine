@@ -50,7 +50,7 @@ struct LightUbo {
     float   veilColour[4];
     // THE LIGHTS' STREAKS on the wet floors (`View::streakLights`), at 3184:
     // x how many, y their strength (`View::streaks`); the lights at 3200
-    float   streakN[4];
+    float   streakN[4];   // x, y the streaks'; z, w the reflection's drawn size (deko3d's dynamic upscale) or 0
     GpuLightStd140 streak[omk::View::kMaxStreakLights];
 };
 // the offsets `scene.frag`'s block reads them at (std140: 64 lights of 48

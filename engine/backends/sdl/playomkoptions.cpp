@@ -77,7 +77,7 @@ void PlayState::omkOptionsOpen() {
     enh("shadowquality", shadowQuality, d.shadowQuality, shadowQFlag, "--shadow-quality", f0.shadowQuality,
         f1.shadowQuality, omk::kAllShadowQuality);
     enh("lighting", lighting, d.lighting, lightingFlag, "--lighting", f0.lighting, f1.lighting,
-        omk::kAllLighting);
+        omk::allLighting(settings));
     enh("uiscaling", uiScaling, d.uiScaling, uiScaleFlag, "--ui-scaling", f0.uiScaling, f1.uiScaling,
         omk::kMaxUiScaling);
     enh("textscaling", textScaling, d.textScaling, textScaleFlag, "--text-scaling", f0.textScaling,

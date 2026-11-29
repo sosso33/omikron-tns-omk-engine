@@ -305,7 +305,14 @@ public:
     // THE UPSCALE (D4b): before `init` - the targets are made for it
     bool setUpscale(float f) override {
         if (dev_) return false;
-        up_ = f > 1.0f ? std::min(f, 3.0f) : 1.0f;
+        up_ = upMax_ = f > 1.0f ? std::min(f, 3.0f) : 1.0f;
+        return true;
+    }
+    // THE DYNAMIC UPSCALE: `up_` becomes the frame's own, chosen at its
+    // start (`dynamicStep`) between 1 and `upMax_` from the GPU's time
+    bool setUpscaleDynamic(float targetMs) override {
+        if (dev_) return false;
+        dynTarget_ = targetMs > 0.0f ? targetMs : 0.0f;
         return true;
     }
     bool drawsPixelLights() const override { return true; }
@@ -431,6 +438,28 @@ private:
         return up_ > 1.0f ? std::max(1, static_cast<int>(std::lround(static_cast<float>(v) / up_))) : v;
     }
     float up_ = 1.0f;
+    // THE DYNAMIC UPSCALE (`setUpscaleDynamic`, `todo/deko3d.md`): the
+    // targets are made for the NATIVE size and the frame drawn in their
+    // top-left `rs()` - EASU's input viewport, as FSR 1 was made for; each
+    // frame's factor moved in steps of `kDynStep` while the GPU's time, smoothed,
+    // leaves the band [kDynLow, 1] x the target, then held `kDynHold` frames
+    // (the time read is a frame or two old). 1 is native - EASU off, ~6 ms
+    // less, so native can be CHEAPER than x1.10 (Anekbah's street: 29 against
+    // 34.7 ms on the console): the last step down is taken as any other, and
+    // a native frame over the target goes back to x1.10 and keeps off native
+    // for `kDynNativeCool` frames - no bouncing between the two
+    float upMax_ = 1.0f, dynTarget_ = 0.0f;
+    double dynAvg_ = -1.0;
+    int dynHold_ = 0;
+    long dynFrames_ = 0, dynChanges_ = 0;
+    double dynUpSum_ = 0.0;
+    static constexpr float kDynStep = 0.05f;
+    static constexpr float kDynLow = 0.85f;       // below 85% of the target: a step finer
+    static constexpr int kDynHold = 15;
+    static constexpr int kDynNativeCool = 300;    // 10 s at 30 fps
+    int dynNativeBlock_ = 0;
+    static constexpr double kDynSmooth = 0.15;    // the time's moving average, a frame's weight
+    void dynamicStep();
     DkShader shEasu_{}, shEasuFetch_{};   // AMD's EASU gathered, and with its texels fetched
     // THE LITE PAIR (the default): GLES's float transcriptions - EASU
     // (`easu_lite.frag`) and the present with RCAS (`present.frag`
@@ -545,7 +574,7 @@ private:
     std::span<const omk::Draw> secondAbove_;
     float secondY_ = 0.0f;
     // the second level's x origin: the render width's half, rounded up (Vulkan's `reflHalfW`)
-    int reflHalfW() const { return (rs(w_) + 1) / 2; }
+    int reflHalfW() const { return (rs(w_) + 1) / 2; }   // (the drawn width's half: `scene.frag` reads it from `streakN.z`)
     // THE TILED POINT LIGHTS (Vulkan's, `o3de/lighttiles.h`): `scene_tiled`
     // and its cutout's twin - every block in, the tile loop too - bound for
     // a lit draw on a frame whose tiles are on; the others keep their variant
@@ -1361,6 +1390,43 @@ bool DekoRenderer::tileBuffers() {
     return false;
 }
 
+// THE DYNAMIC UPSCALE's step, at a frame's first `begin`: the GPU's last
+// time (`readStamps`, a frame or two old) smoothed, and the factor moved a
+// step when it leaves the band - coarser over the target, finer below 85% of
+// it - then held; native, refused, keeps off a while (`kDynNativeCool`)
+void DekoRenderer::dynamicStep() {
+    if (dynTarget_ <= 0.0f) return;
+    ++dynFrames_;
+    dynUpSum_ += up_;
+    if (gpuMs_ > 0.0) dynAvg_ = dynAvg_ < 0.0 ? gpuMs_ : dynAvg_ + kDynSmooth * (gpuMs_ - dynAvg_);
+    if (dynNativeBlock_ > 0) --dynNativeBlock_;
+    if (dynAvg_ > 0.0 && --dynHold_ <= 0) {
+        float next = up_;
+        if (dynAvg_ > dynTarget_) {
+            if (up_ <= 1.0f) dynNativeBlock_ = kDynNativeCool;   // native did not fit: off it a while
+            next = up_ <= 1.0f ? 1.0f + 2.0f * kDynStep : up_ + kDynStep;
+        } else if (dynAvg_ < dynTarget_ * kDynLow && up_ > 1.0f) {
+            next = up_ - kDynStep;
+            if (next < 1.0f + 2.0f * kDynStep - 0.001f)   // below x1.10 there is native alone (EASU off)
+                next = dynNativeBlock_ > 0 ? up_ : 1.0f;
+        }
+        next = std::clamp(next, 1.0f, upMax_);
+        if (std::fabs(next - up_) > 0.001f) {
+            up_ = next;
+            ++dynChanges_;
+            dynHold_ = kDynHold;
+        }
+    }
+    if (dynFrames_ % 120 == 0) {
+        std::printf("deko3d: the dynamic upscale - x%.2f now (%dx%d drawn), x%.2f the mean of 120 frames, GPU %.1f ms "
+                    "smoothed against %.1f, %ld changes so far\n", static_cast<double>(up_), rs(w_), rs(h_),
+                    dynUpSum_ / 120.0, dynAvg_, static_cast<double>(dynTarget_), dynChanges_);
+        omk::event("deko.upscale", {{"up", static_cast<double>(up_)}, {"mean", dynUpSum_ / 120.0},
+                                    {"gpu", dynAvg_}, {"changes", dynChanges_}});
+        dynUpSum_ = 0.0;
+    }
+}
+
 void DekoRenderer::begin(const omk::View& view) {
     if (!dev_) return;
     // the frame's SECOND pass (the water's: the reflection began it) - the
@@ -1375,6 +1441,7 @@ void DekoRenderer::begin(const omk::View& view) {
     }
     openCb();   // (the shadow pass may have opened it: then a no-op)
     if (!again) st_ = omk::RasterStats{};
+    if (!again) dynamicStep();   // the frame's upscale, before anything is drawn at it
     fog_ = view.fog;
     fogStart_ = view.fogStart;
     fogEnd_ = view.fogEnd;
@@ -1444,6 +1511,10 @@ void DekoRenderer::begin(const omk::View& view) {
     }
     ub.streakN[0] = static_cast<float>(ns);
     ub.streakN[1] = view.streaks;
+    // ...and the REFLECTION's drawn size, where its image is larger (the
+    // dynamic upscale: `scene.frag` places its quarters by it; 0 = the image's)
+    ub.streakN[2] = dynTarget_ > 0.0f ? static_cast<float>(rs(w_)) : 0.0f;
+    ub.streakN[3] = dynTarget_ > 0.0f ? static_cast<float>(rs(h_)) : 0.0f;
     // THE TILED POINT LIGHTS (`o3de/lighttiles.h`), Vulkan's `begin` step for
     // step: every one the frame keeps, binned for THIS camera at the render
     // size. The reflection pass begins first and the frame's last; the
@@ -2265,13 +2336,16 @@ bool DekoRenderer::uploadLightMap(const omk::PackImage& rep, DTex& t) {
 bool DekoRenderer::makeReflection() {
     if (reflMade_) return static_cast<bool>(reflMem_);
     reflMade_ = true;
-    if (!makeImage(refl_, reflMem_, DkImageFormat_RGBA8_Unorm, rs(w_), rs(h_), DkImageFlags_UsageRender | rtCompress())) {
+    // (under the DYNAMIC upscale at the native size: the frame's part of it
+    // follows the frame's factor - `scene.frag` told the drawn size)
+    const int rw = dynTarget_ > 0.0f ? w_ : rs(w_), rh = dynTarget_ > 0.0f ? h_ : rs(h_);
+    if (!makeImage(refl_, reflMem_, DkImageFormat_RGBA8_Unorm, rw, rh, DkImageFlags_UsageRender | rtCompress())) {
         std::printf("deko3d: the water reflection's image could not be made - no reflections\n");
         return false;
     }
     dkImageViewDefaults(&reflView_, &refl_);
     writeDescriptor(kImgRefl, refl_);
-    std::printf("deko3d: the water reflection's target - %dx%d (a REMASTER feature)\n", rs(w_), rs(h_));
+    std::printf("deko3d: the water reflection's target - %dx%d (a REMASTER feature)\n", rw, rh);
     return true;
 }
 

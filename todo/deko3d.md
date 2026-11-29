@@ -525,6 +525,56 @@ backend's own to follow (D3).
     cost more than it saved without per-pixel lighting); with it the lights
     would be paid on 2.25x fewer pixels. Next: measure `--upscale 1.5` at 4
     a cluster and with every light.
+  * **...AND UPSCALED, 2026-11-29** (`--upscale 1.5`: 853x480 rendered,
+    27x15 tiles, EASU to 1280x720), GPU ms: 4 a cluster **28.7** (native
+    35.5, 16058 listed), every light **46.8** (native 69), per-vertex 20.3
+    (native 14.7 - D4b's finding holds without the lights). The picture at
+    4 a cluster upscaled: the same pool, the floor and the pillar magenta.
+    So per-pixel with the tiles at 4 a cluster, upscaled, fits a 30 fps
+    frame's GPU in handheld (28.7 of 33.3) at +14 ms over today's tier;
+    docked (768 MHz against 307) should have room. Open, the reader's to
+    choose: whether the Switch's `all` takes per-pixel under deko3d (cap 4,
+    the upscale with it), and fp16 for the loop.
+  * **THE SWITCH'S TIER UNDER DEKO3D, 2026-11-29** (the reader's "on peut
+    partir là-dessus"): `all` raises the lighting by the run's renderer -
+    `allLighting(settings)`, `kAllLightingDeko` 1 (per pixel) where
+    `dekoChosen` (`OMK_RENDERER`, else `[OMK] renderer` - read now BEFORE
+    `all` is applied in `settings.cpp`), `kAllLighting` 0 under GLES as
+    before; `kTileCapPlatform` 4 on the Switch (`lighttiles.h`); and
+    `playgpu_deko.cpp` takes the preset's upscale again when the lighting is
+    per pixel (it left it out for D4b's reason). On the console with
+    `--enhance-all` alone: deko3d per pixel, 34842 listed (4 a cluster);
+    GLES per vertex. **The reader's `omk.ini` holds `upscale = 1` and
+    `framerate = 60`** - a key beats the preset, so the upscale stays off
+    there until the reader changes them (the tier's numbers are at 30 fps).
+  * **THE DYNAMIC UPSCALE, 2026-11-29** (`Renderer::setUpscaleDynamic`,
+    deko3d only): the factor set becomes the MOST a frame is brought up;
+    `dynamicStep`, at a frame's first `begin`, smooths the GPU's time
+    (`readStamps`, a frame or two old) and moves the frame's factor
+    (`up_`, `upMax_` the most) by 0.05 while it leaves [0.85, 1] x the
+    target, then holds 15 frames; below x1.10 there is native alone (EASU
+    off - native can be CHEAPER: Anekbah 29 ms native against 34.7 at
+    x1.10), and a native frame over the target returns to x1.10 and keeps
+    off native 300 frames. The targets are made native and the frame drawn
+    in their top-left `rs()` (EASU's input viewport, as FSR 1 was made for);
+    the reflection image too, so `scene.frag` places its quarters by the
+    DRAWN size, `lg.streakN.zw` (0 on Vulkan: the image's own, as before).
+    Target `kDynUpscaleBudget` 0.85 of the frame's period (28.3 ms at 30);
+    `[Remaster] dynamicupscale` / `--dynamic-upscale 0|1`, on by default
+    where the tier takes the preset's upscale for per-pixel lighting;
+    `OMK_DYN_TARGET=MS` an instrument. A log line every 120 frames, event
+    `deko.upscale`. On the console (`--enhance-all --upscale 1.5`):
+    * Qalisar's neon stand, dynamic: held x1.5 (28.6-29.7 ms over 28.3 -
+      already the most); the frame BYTE-IDENTICAL to the fixed x1.5 one
+      (0 pixels), the native-size reflection read through its drawn size;
+      its GPU the same (28.7).
+    * Anekbah's street: 25.2 ms at x1.5, inside the band - held.
+    * `OMK_DYN_TARGET=50` at Anekbah: x1.5 -> x1.10 in 8 steps (34.7 ms),
+      then native (the 9th, 29 ms) once the last step was the native one;
+      `=33` at Qalisar: x1.45, 30 ms, held. The pictures at x1.45 and x1.10:
+      the pool, the reflections, sharper.
+    * Open: docked (768 MHz) not measured; the factor's change shows as a
+      step in sharpness, not judged in play yet.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side

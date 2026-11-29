@@ -143,7 +143,9 @@ layout(set = 1, binding = 2) uniform Lights {
     vec4  veil;        // THE RAIN'S VEILS (View::veil): strength, the fall's offset, the distance scale;
                        // w the PUDDLES' strength (View::puddles)
     vec4  veilColour;  // ...their colour, lit as the scene (rgb), and the gust's lean (w, `View::veilGust`)
-    vec4  streakN;     // THE LIGHTS' STREAKS on the wet floors: x how many, y their strength (View::streaks)
+    vec4  streakN;     // THE LIGHTS' STREAKS on the wet floors: x how many, y their strength (View::streaks);
+                       // zw the REFLECTION's drawn size where its image is larger (deko3d's dynamic
+                       // upscale), 0 elsewhere - the image's own
     GpuLight streak[16];   // ...the lights (View::streakLights, kMaxStreakLights): posA, colourI
 } lg;
 
@@ -731,7 +733,9 @@ void main() {
         float ct = abs(normalize(lg.eye.xyz - vWorld).y);
         float f = 0.02 + 0.98 * pow(1.0 - ct, 5.0);
         f = max(f, kPuddleFresnel * puddle);   // standing water mirrors, looked into too
-        vec2 rs = vec2(textureSize(refl, 0));
+        vec2 ts = vec2(textureSize(refl, 0));
+        // the DRAWN size: the image's, or its top-left part (`streakN.zw`)
+        vec2 rs = lg.streakN.z > 0.0 ? lg.streakN.zw : ts;
         // (a floor's reflection is at HALF size, in the image's top-left quarter)
         float k = waterMode == 3 ? 0.5 : 1.0;
         vec2 at = gl_FragCoord.xy * k;
@@ -749,7 +753,7 @@ void main() {
             float x0 = floor((rs.x + 1.0) * 0.5);
             at.x = min(at.x + x0, rs.x - 0.5);
         }
-        c += texture(refl, at / rs).rgb * pc.waterStrength * f * wetHere;
+        c += texture(refl, at / ts).rgb * pc.waterStrength * f * wetHere;
     }
 #endif
     // THE RAIN'S VEILS (`veilAmount` above), on the fog's batches - LAST: rain

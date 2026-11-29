@@ -164,6 +164,17 @@ Settings resolveSettings(const OptionsFile& ini,
         // ...applied LAST, so every specific key above has already claimed its
         // field and `applyMaxEnhancements` leaves it alone. That is what makes
         // `all` a base rather than an override, whatever order the file is in.
+        // (the Switch's renderer first: `all` raises the lighting by it - per
+        // pixel under deko3d, per vertex under GLES, `allLighting`)
+        if (const std::string* w = ini.find(kOmk, "renderer")) {
+            if (*w == "gles" || *w == "deko3d") {
+                s.renderer = *w;
+                s.rendererSource = Settings::Source::Ini;
+            } else {
+                std::fprintf(stderr, "settings: [OMK] renderer = %s is not gles|deko3d - ignored\n", w->c_str());
+            }
+        }
+
         if (wantAll) { s.enhanceAll = true; applyMaxEnhancements(s); }
 
         // ---- [Remaster], off unless written ------------------------------
@@ -250,13 +261,11 @@ Settings resolveSettings(const OptionsFile& ini,
             }
         }
 
-        if (const std::string* w = ini.find(kOmk, "renderer")) {
-            if (*w == "gles" || *w == "deko3d") {
-                s.renderer = *w;
-                s.rendererSource = Settings::Source::Ini;
-            } else {
-                std::fprintf(stderr, "settings: [OMK] renderer = %s is not gles|deko3d - ignored\n", w->c_str());
-            }
+        takeInt(kRemaster, "dynamicupscale", s.dynamicUpscale, s.dynamicUpscaleSource);
+        if (s.dynamicUpscale < 0 || s.dynamicUpscale > 1) {
+            std::fprintf(stderr, "settings: [Remaster] dynamicupscale = %d is not 0|1 - ignored\n", s.dynamicUpscale);
+            s.dynamicUpscale = 0;
+            s.dynamicUpscaleSource = Settings::Source::Default;
         }
 
         // ---- [Restored], what the original planned and never shipped ------

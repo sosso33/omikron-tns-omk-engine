@@ -598,6 +598,11 @@ public:
     // 1 is off; it takes the place of the supersample. A REMASTER feature, for
     // the 4K frame rate - before `init()`, Vulkan only.
     virtual bool setUpscale(float /*factor*/) { return false; }
+    // ...and DYNAMIC (`todo/deko3d.md` "the dynamic upscale"): the factor
+    // set above becomes the MOST a frame is brought up, and each frame's is
+    // chosen between 1 and it so the GPU's time stays near `targetMs` -
+    // native where it fits. Before `init()`; deko3d only (false elsewhere).
+    virtual bool setUpscaleDynamic(float /*targetMs*/) { return false; }
     // And anisotropic filtering, `n` samples along the footprint's long axis
     // (1 off, up to 16). Only meaningful with mode 2.
     virtual bool setAnisotropy(int /*n*/) { return false; }

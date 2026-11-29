@@ -149,7 +149,7 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
     // the nearest it kept - what a smaller cap costs and shows on a weak GPU
     // (the Switch, `todo/deko3d.md` "the tiled lights"); 0 the tiled module
     // with every list empty, its own cost alone
-    static const long capEnv = std::clamp(envInt("OMK_TILE_CAP", kTileCap), 0L, static_cast<long>(kTileCap));
+    static const long capEnv = std::clamp(envInt("OMK_TILE_CAP", kTileCapPlatform), 0L, static_cast<long>(kTileCap));
     const std::size_t cap = static_cast<std::size_t>(capEnv);
     for (std::size_t t = 0; t < tiles; ++t) {
         const auto b = sorted.begin() + first[t];
