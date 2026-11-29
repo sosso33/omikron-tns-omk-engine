@@ -536,6 +536,7 @@ private:
 
     // ---- the shaders (Vulkan's, `dkshaders.py`)
     DkShader shVert_{}, shFrag_{}, shFragCut_{}, shFsq_{}, shPresent_{}, shFsqFrag_{}, shPresentFloat_{};
+    DkShader shPresentDiag_{}, shPresentDiagNorm_{};   // `OMK_DEKO_PRESENT_PROBE` 5 and 6
     // THE ORIGINAL'S MODULES (`scene.frag` -DOMK_ORIGINAL, and its cutout's):
     // the game's own shading alone, for a draw that asks nothing of the
     // remaster in a frame that asks nothing of it (`submit`'s variant 0) -
@@ -823,7 +824,8 @@ bool DekoRenderer::init(int w, int h) {
 
     if (!loadShader("scene.vert", shVert_) || !loadShader("scene.frag", shFrag_) ||
         !loadShader("scene_cut.frag", shFragCut_) || !loadShader("fsq.vert", shFsq_) ||
-        !loadShader("present.frag", shPresent_) || !loadShader("present_float.frag", shPresentFloat_) || !loadShader("fsq.frag", shFsqFrag_) ||
+        !loadShader("present.frag", shPresent_) || !loadShader("present_float.frag", shPresentFloat_) ||
+        !loadShader("present_diag.frag", shPresentDiag_) || !loadShader("present_diag_norm.frag", shPresentDiagNorm_) || !loadShader("fsq.frag", shFsqFrag_) ||
         !loadShader("scene_orig.frag", shOrig_) || !loadShader("scene_orig_cut.frag", shOrigCut_) ||
         !loadShader("overlay.frag", shOverlay_) || !loadShader("easu.frag", shEasu_) ||
         !loadShader("easu_nogather.frag", shEasuFetch_) || !loadShader("easu_lite.frag", shEasuLite_) ||
@@ -1062,6 +1064,10 @@ void DekoRenderer::waitFrame() {
 
 void DekoRenderer::rung(int k) {
     if (!ladder_) return;
+    // =2: everything before it DONE first (a full barrier) - GLES's ladder's
+    // =2 twin, its glFinish; an instrument, it serialises
+    static const bool finish = omk::envInt("OMK_DEKO_LADDER", 0) == 2;
+    if (finish) dkCmdBufBarrier(cb_, DkBarrier_Full, 0);
     dkCmdBufReportCounter(cb_, DkCounter_Timestamp, cur().stamps.gpu() + static_cast<uint32_t>(16 * (4 + k)));
     cur().rungs |= 1u << k;
 }
@@ -1097,6 +1103,8 @@ std::string DekoRenderer::takeLadder() {
 }
 
 void DekoRenderer::stamp(int k) {
+    static const bool finish = omk::envInt("OMK_DEKO_LADDER", 0) == 2;   // (`rung`'s =2)
+    if (finish) dkCmdBufBarrier(cb_, DkBarrier_Full, 0);
     dkCmdBufReportCounter(cb_, DkCounter_Timestamp, cur().stamps.gpu() + static_cast<uint32_t>(16 * k));
     cur().stamped |= 1u << k;
 }
@@ -1924,10 +1932,12 @@ void DekoRenderer::recordPresentDraw(const DkImageView* rt, uint32_t imgSlot, in
     dkCmdBufSetScissors(cb_, 0, &sc, 1);
     // `OMK_DEKO_PRESENT_PROBE`, an instrument (`todo/deko3d.md`, the present's
     // 2.7 ms): 1 `fsq.frag` (black, nothing read), 2 the dither off, 3 no
-    // draw, 4 the integer module where the float one would run; 9 cycles
-    // 0, 4, 2, 1, 240 presents each, so one run reads all four
+    // draw, 4 the integer module where the float one would run, 5 the texel
+    // copied out by `texelFetch` (`present_diag.frag`), 6 by `texture()` at
+    // a normalised coordinate; 9 cycles 0, 1, 5, 6, 240 presents each, so
+    // one run reads all four
     static const int pprobeEnv = omk::envInt("OMK_DEKO_PRESENT_PROBE", 0);
-    static const int kCycle[4] = {0, 4, 2, 1};
+    static const int kCycle[4] = {0, 1, 5, 6};
     const int pprobe = pprobeEnv == 9 ? kCycle[(presentNo_++ / 240) % 4] : pprobeEnv;
     if (pprobe == 3) return;
     // the frame's common case - no upscale, not `raw` - in floats
@@ -1935,6 +1945,8 @@ void DekoRenderer::recordPresentDraw(const DkImageView* rt, uint32_t imgSlot, in
     // module cost 2.70 ms a 720p frame on the Tegra
     const DkShader* plain = pprobe == 4 ? &shPresent_ : &shPresentFloat_;
     const DkShader* psh[2] = {&shFsq_, pprobe == 1 ? &shFsqFrag_
+                                       : pprobe == 5 ? &shPresentDiag_
+                                       : pprobe == 6 ? &shPresentDiagNorm_
                                        : up        ? (amdFsr() ? &shPresent_ : &shPresentLite_)
                                        : raw       ? &shPresent_
                                                    : plain};

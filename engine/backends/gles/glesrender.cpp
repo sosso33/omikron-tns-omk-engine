@@ -1680,7 +1680,7 @@ private:
     unsigned ladMarked_[kLadRing] = {};
     bool ladUsed_[kLadRing] = {};
     int ladAt_ = 0;
-    bool ladOpen_ = false;
+    bool ladOpen_ = false, ladFinish_ = false;
     void ladMark(int k);
     void ladRead();
 #endif
@@ -3111,6 +3111,9 @@ void GlesRenderer::timerInit() {
     if (qGen_ && qBegin_ && qEnd_ && qGetU_ && qGetU64_) qGen_(kTimerRing, timerQ_);
     else qGen_ = nullptr;
     ladder_ = omk::envFlag("OMK_GLES_LADDER");
+    // =2: a glFinish before each mark - every span then the work DONE, not
+    // the moment the GPU took the command (an instrument: it serialises)
+    ladFinish_ = omk::envInt("OMK_GLES_LADDER", 0) == 2;
 #if defined(__SWITCH__)
     if (qGen_ && ladder_) qCounter_ = reinterpret_cast<QCounter>(eglGetProcAddress("glQueryCounterEXT"));
 #endif   // (the Mac's GL 2.1 names no timestamp query: the ladder is the Switch's)
@@ -3135,6 +3138,7 @@ void GlesRenderer::ladMark(int k) {
     } else if (k == 0) {
         return;
     }
+    if (ladFinish_) glFinish();
     qCounter_(ladQ_[ladAt_][k], 0x8E28 /* GL_TIMESTAMP_EXT */);
     ladMarked_[ladAt_] |= 1u << k;
 }

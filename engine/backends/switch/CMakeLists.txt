@@ -163,6 +163,8 @@ if(OMK_DEKO3D)
     "present.frag|frag|present.frag|"
     "present_lite.frag|frag|present.frag|OMK_RCAS_LITE"
     "present_float.frag|frag|present.frag|OMK_PRESENT_FLOAT"
+    "present_diag.frag|frag|deko/present_diag.frag|"
+    "present_diag_norm.frag|frag|deko/present_diag.frag|OMK_DIAG_NORMALISED"
     "easu.frag|frag|easu.frag|"
     "easu_nogather.frag|frag|easu.frag|OMK_NO_GATHER"
     "easu_lite.frag|frag|deko/easu_lite.frag|"

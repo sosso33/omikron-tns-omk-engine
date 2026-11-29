@@ -446,6 +446,12 @@ backend's own to follow (D3).
   pack (ASTC natively - Maxwell samples it), water and the two reflections,
   bloom and grade, the 3D rain and its veils, the dust once a pixel (the pass
   Vulkan deferred). Each measured against GLES on the console with `--bench`.
+* **D5 - SUSPENDED BY THE READER, 2026-11-29** (*"je n'ai pas de mesure
+  précise pour l'instant ... considère ce sujet comme clos/en suspens"*):
+  GLES's GPU clock on the Switch does not measure what deko3d's does
+  (below, "what GLES's clock measures"), so the gate as written cannot be
+  read. GLES stays the default; the reader will try both builds and say.
+  The backends are to stay choosable in the options.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side
@@ -713,6 +719,39 @@ backend's own to follow (D3).
     hardly move. The readback (the copy engine's `CopyImageToBuffer` from
     a compressed `colour_`) reads it right: the neon street's shots are
     the same picture as before but for the walkers.
+  * **THE PRESENT AGAIN, AND WHAT GLES'S CLOCK MEASURES, 2026-11-29.**
+    * deko3d's present taken apart (`OMK_DEKO_PRESENT_PROBE` 5 and 6,
+      `deko/present_diag.frag`, the walkway): the float module 1.14 ms;
+      the texel copied out by `texelFetch`, nothing else, 0.28; by
+      `texture()` at a normalised coordinate (GLES's way) 0.58; black,
+      nothing read, 0.23. So reading and writing the picture is 0.05 ms
+      and the module's ARITHMETIC 0.86. A module with no integer at all
+      (the Bayer cell from `mod` and `abs`, `floor(x + 0.5)` for `round`;
+      checked against `bayer4` over 64x64 cells) was SLOWER, 1.27 - the
+      integers were not the cost; dropped.
+    * GLES's "present 0.16-0.31 ms" in the original cannot be the same
+      arithmetic on the same GPU - deko3d's bare copy alone costs 0.28. A
+      `glFinish` before each of GLES's marks (`OMK_GLES_LADDER=2`) gives,
+      at the walkway: present 1.26, post-pass 2.84, reflection 5.6-5.9,
+      total 7.9 (original) and 17.6-18.0 (remaster) against the timer's
+      5.4 and 13.3. **So Mesa's timer on the Switch (TIME_ELAPSED and the
+      timestamps both) counts the GPU TAKING the commands, not finishing
+      them: work still in flight at a mark is left out, most of all at the
+      frame's end, where nothing makes the GPU wait.** But the `glFinish`
+      figures over-count too: each leaves the GPU idle for the CPU's round
+      trip - the "shadow" span, two marks with nothing between (fitted
+      shadows here, no shadow pass), reads 0.93-1.5 ms of it.
+    * deko3d's timestamps are not so: a full barrier before each of its
+      marks (`OMK_DEKO_LADDER=2`) leaves the walkway at 6.2 / 16.9 ms,
+      against 6.2 / 16.8 without - its ladder and its GPU column were
+      already the work done.
+    * **So the gate's GPU column is not like for like**: GLES's is low by
+      what its clock misses, by an amount this cannot pin down (between 0
+      and its `glFinish` excess). The frame AS PLAYED is: on 2026-11-29's
+      gate run deko3d's work median beat GLES's in every original row
+      (9.4 / 8.3 / 8.7 / 8.3 ms against 11.4 / 16.6 / 16.6 / 10.7), every
+      pack-alone row, and three remaster rows of four (the walkway 18.0
+      against 16.7, since then 17.2 with the compressed images).
   * A reader's report, 2026-11-29: "the options always show OpenGL as the
     graphics API, even on the deko3d build" (the sneak's options). Run on
     the console, the deko3d NRO's video page reads `[Accélération 3D|deko3d
