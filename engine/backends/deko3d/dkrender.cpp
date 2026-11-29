@@ -384,7 +384,7 @@ private:
     Alloc postSrcMem_, glowMem_[2], lutMem_;
     DkImageView postSrcView_{}, glowView_[2]{};
     int gw_ = 0, gh_ = 0, lutMadeN_ = 0;
-    DkShader shPost_{};
+    DkShader shPost_{}, shPostComp_{};
     // the mapped shadow: its depth map, its vertex module, this frame's block
     static constexpr int kShadowSide = 1024;   // Vulkan's
     DkImage shadow_{};
@@ -561,6 +561,13 @@ private:
     // texture bind and state changes. 0 the frame as it is.
     int probe_ = 0;
     long presentNo_ = 0;   // `OMK_DEKO_PRESENT_PROBE=9`'s clock
+    // `OMK_DEKO_POST_PROBE`, an instrument (`todo/deko3d.md`, the post-pass and
+    // the reflection): 1 no post-pass at all (its rungs kept), 2 no glow (the
+    // final pass alone), 3 the reflection's pass with no draws, 4 the final
+    // pass by the whole `post.frag`; 9 cycles 0..4, 240 frames each.
+    // `postProbe_` this frame's
+    long postProbeNo_ = 0;
+    int postProbe_ = 0;
     Alloc pushRing_;                  // probe 5's ring, one 256-byte slot a run
     uint32_t pushRingAt_ = 0;
     static constexpr uint32_t kPushRingSlots = 8192;
@@ -816,7 +823,7 @@ bool DekoRenderer::init(int w, int h) {
         !loadShader("scene_orig.frag", shOrig_) || !loadShader("scene_orig_cut.frag", shOrigCut_) ||
         !loadShader("overlay.frag", shOverlay_) || !loadShader("easu.frag", shEasu_) ||
         !loadShader("easu_nogather.frag", shEasuFetch_) || !loadShader("easu_lite.frag", shEasuLite_) ||
-        !loadShader("present_lite.frag", shPresentLite_) || !loadShader("post.frag", shPost_) ||
+        !loadShader("present_lite.frag", shPresentLite_) || !loadShader("post.frag", shPost_) || !loadShader("post_comp.frag", shPostComp_) ||
         !loadShader("shadow.vert", shShadow_))
         return false;
     shVar_[0][0] = shOrig_; shVar_[0][1] = shOrigCut_;
@@ -1281,6 +1288,8 @@ void DekoRenderer::begin(const omk::View& view) {
         cur().poseUsed = 0;   // the slot's last frame is done (`openCb`): its pose buffer from the start
         cur().poseCache.clear();
         probe_ = omk::envInt("OMK_DEKO_PROBE", 0);
+        static const int postProbeEnv = omk::envInt("OMK_DEKO_POST_PROBE", 0);
+        postProbe_ = postProbeEnv == 9 ? static_cast<int>((postProbeNo_++ / 240) % 5) : postProbeEnv;
         ++frames_;
         pushRingAt_ = 0;
         if (probe_ == 5 && !pushRing_) pushRing_ = data_.alloc(kPushRingSlots * kUboAlign, kUboAlign);
@@ -1528,6 +1537,7 @@ omk::Draw DekoRenderer::cpuPose(const omk::Draw& d) {
 
 void DekoRenderer::submit(const omk::Draw& d) {
     if (!recording_ || !d.geo || !d.count) return;
+    if (postProbe_ == 3 && reflectingNow_) return;   // the probe: the reflection's pass empty
     if (d.meshPose && d.meshPoses && d.geo->cornerMesh.size() == d.geo->corners.size()) {
         uint32_t off = 0;
         if (writePose(d, off)) submitOne(d, true, off);
@@ -1706,7 +1716,7 @@ void DekoRenderer::end() {
     inFrame_ = false;
     reflLive_ = false;
     rung(9);
-    if (postNow_) recordPost();
+    if (postNow_ && postProbe_ != 1) recordPost();
     rung(3);
     stamp(1);
     dkQueueSubmitCommands(queue_, dkCmdBufFinishList(cb_));
@@ -2371,7 +2381,8 @@ void DekoRenderer::postPass(const DkImageView* rt, int w, int h, uint32_t src, u
     dkCmdBufBindTexture(cb_, DkStage_Fragment, 3, dkMakeTextureHandle(kImgWhite, kSampLinearClamp));
     const PostPush p{{1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h)},
                      {1.0f / static_cast<float>(srcW), 1.0f / static_cast<float>(srcH)},
-                     {dx, dy}, strength, mode, lutN_ > 1 && lutMadeN_ == lutN_ ? lutN_ : 0, 0, halo};
+                     {dx, dy}, strength, mode,
+                     lutN_ > 1 && lutMadeN_ == lutN_ ? lutN_ : 0, 0, halo};
     dkCmdBufPushConstants(cb_, pushUbo_.gpu(), pushUbo_.size, 0, sizeof p, &p);
     dkCmdBufDraw(cb_, DkPrimitive_Triangles, 3, 1, 0, 0);
     // its writes done before the next pass samples them
@@ -2382,7 +2393,7 @@ void DekoRenderer::postPass(const DkImageView* rt, int w, int h, uint32_t src, u
 // extraction at a quarter of the size, the two blurs, the halos in the rain -
 // then the final pass: the scene, the glow over it, the grade, into `colour_`
 void DekoRenderer::recordPost() {
-    const bool glow = bloom_ > 0.0f && lightMapNow_;
+    const bool glow = bloom_ > 0.0f && lightMapNow_ && postProbe_ != 2;
     const bool halos = glow && halo_ > 0.0f;
     dkCmdBufBarrier(cb_, DkBarrier_Fragments, DkInvalidateFlags_Image);   // the scene's writes, sampled next
     const DkShader* sh[2] = {&shFsq_, &shPost_};
@@ -2406,6 +2417,13 @@ void DekoRenderer::recordPost() {
         postPass(&glowView_[0], gw_, gh_, kImgGlow1, kImgBlack, gw_, gh_, 0.0f, 1.0f, 1, 0.0f, 0.0f);
         // THE HALOS at the glow's size, once (`post.frag` mode 3: `srcInv` the frame's)
         if (halos) postPass(&glowView_[1], gw_, gh_, kImgGlow0, kImgBlack, w_, h_, 0.0f, 0.0f, 3, 0.0f, halo_);
+    }
+    // THE FINAL PASS by `post_comp` (`post.frag`'s mode 2 alone, the same
+    // expressions): the whole module cost 1.47 ms of it on the Tegra, this one
+    // 1.04 (2026-11-29, `todo/deko3d.md`)
+    if (postProbe_ != 4) {
+        const DkShader* csh[2] = {&shFsq_, &shPostComp_};
+        dkCmdBufBindShaders(cb_, DkStageFlag_GraphicsMask, csh, 2);
     }
     postPass(&colourView_, w_, h_, kImgPostSrc, halos ? kImgGlow1 : glow ? kImgGlow0 : kImgBlack, w_, h_, 0.0f, 0.0f,
              2, glow ? bloom_ : 0.0f, 0.0f);

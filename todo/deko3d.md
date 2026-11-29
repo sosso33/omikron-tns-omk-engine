@@ -621,6 +621,45 @@ backend's own to follow (D3).
     pictures (`OMK_BENCH_SHOTS`, neon street, steps 1 and 2) are the same
     frame but for the walkers. Still in deko3d's frame: the post-pass
     (~2.9 ms in the remaster) and the reflection (5-6 ms at the walkway).
+  * **THE POST-PASS AND THE REFLECTION TAKEN APART, 2026-11-29.**
+    `OMK_DEKO_POST_PROBE` (1 no post-pass, its rungs kept; 2 no glow, the
+    final pass alone; 3 the reflection's pass with no draws; 4 the final
+    pass by the whole `post.frag`; 9 cycles 0..4 at 240 frames) on the
+    walkway, two runs; GPU ms:
+
+    | the walkway's remaster | post-pass | reflection |
+    |---|---|---|
+    | the final pass by the whole `post.frag` (before) | 2.92 | 5.2 |
+    | ... by `post_comp` (now) | **2.49** | 5.2 |
+    | no post-pass at all | 0.00 | 5.0 |
+    | no glow, the final pass alone (`post_comp`) | 0.85 | 5.9 |
+    | the reflection's pass with no draws | 2.6 | **0.09** |
+    | (run 1) the final pass `fsq.frag`, black | 1.67 | 5.1 |
+    | (run 1) `post_comp` with no grade | 2.20 | 5.5 |
+
+    * The ladder adds nothing: no post-pass reads 0.00.
+    * **The final pass**: `post.frag`'s OMK_POST_COMPOSITE
+      (`post_comp.dksh`, 10 registers and 1 KB against 22 and 6.9 KB) is
+      mode 2 alone, the same expressions, without the halo's arm - deko3d
+      never hands mode 2 a halo, it draws the halos in their own pass
+      (mode 3). 1.47 -> 1.04 ms; the grade's two LUT reads are ~0.3 of
+      it. Now the default; Vulkan's SPIR-V is byte-identical.
+    * **The glow chain is 1.64 ms** at 320x180: the extraction, the two
+      21-tap blurs, the halos' 25 taps in the rain, a barrier between
+      each. NOT the in-shader `exp` / `cos` / `sin`: `uam` unrolls and
+      folds them - the blur with a constant weight table compiles to the
+      same 1.8 KB / 22 registers as the loop (`build/dkstudy/post/`).
+      GLES runs the same passes with the same shader text. A cheaper
+      blur (bilinear pairs, 11 taps) would no longer be the same bytes.
+    * **The reflection is its draws**: an empty reflection pass is 0.09
+      ms, so its 5.2 ms are the ~400 draws through the reflected camera.
+      Not their per-pixel lights (run 1: the reflection without the
+      `kVarLights` bit, 5.4 ms - no change).
+    * Open: in the gate run the ladder line printed last before the
+      "bloom off" step's summary reads a post-pass of 2.93 ms, where no
+      glow measures 0.85 - either that step does not reach deko3d's
+      `bloom_`, or the ladder's 60-frame line is not the step's (the two
+      clocks are not aligned). Not yet read.
   * A reader's report, 2026-11-29: "the options always show OpenGL as the
     graphics API, even on the deko3d build" (the sneak's options). Run on
     the console, the deko3d NRO's video page reads `[Accélération 3D|deko3d

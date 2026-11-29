@@ -73,6 +73,24 @@ vec3 graded(vec3 c) {
     return mix(a, b, t);
 }
 
+#ifdef OMK_POST_COMPOSITE
+// THE FINAL PASS ALONE (-DOMK_POST_COMPOSITE, deko3d's `post_comp`,
+// 2026-11-29, `todo/deko3d.md`): mode 2 and nothing else - deko3d draws the
+// halos in their own pass (mode 3) and never hands this one a halo, so the
+// halo's arm is left out with the other modes. Vulkan never defines it.
+void main() {
+    vec2 uv = gl_FragCoord.xy * pc.dstInv;
+    vec4 s0 = texture(src, uv);
+    vec3 c = s0.rgb;
+    if (pc.ao != 0) c *= s0.a < 0.5 / 255.0 ? 1.0 : mix(texture(occlusion, uv).r, 1.0, glowOf(s0.a));
+    if (pc.strength > 0.0) {
+        vec3 g = min(texture(glow, uv).rgb * pc.strength, vec3(1.0));
+        c = 1.0 - (1.0 - c) * (1.0 - g);
+    }
+    if (pc.lutSize > 1) c = graded(c);
+    outColour = vec4(c, 1.0);
+}
+#else
 void main() {
     vec2 uv = gl_FragCoord.xy * pc.dstInv;
     if (pc.mode == 0) {
@@ -111,3 +129,4 @@ void main() {
         outColour = vec4(c, 1.0);
     }
 }
+#endif
