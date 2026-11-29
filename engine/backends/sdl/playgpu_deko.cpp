@@ -88,6 +88,7 @@ void PlayState::OMK_GPU_FN(gpuOpenWindow)() {
         upscale = 1.0f;
     }
     remasterConfigure(*r);   // the remaster's (`backends/remaster/`): the upscale, before `init`, as Vulkan's and GLES's
+    if (aoStrength > 0.0f) r->setAmbientOcclusion(aoStrength);   // ...and the AO, before `init` (its depth is made sampleable)
     // THE UPSCALE IS DYNAMIC on deko3d (`todo/deko3d.md`, the reader's
     // choice of 2026-11-29: "the upscale option becomes a dynamic upscale
     // with the most the resolution is reduced"), however it was set - the

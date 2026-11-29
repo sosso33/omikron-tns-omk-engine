@@ -101,7 +101,9 @@ constexpr uint32_t kTileWordsDk = 1u << 19;
 // the fixed image descriptors; a pool texture takes the next free one
 enum : uint32_t { kImgWhite = 0, kImgBlack = 1, kImgFlat = 2, kImgColour = 3, kImgSurface = 4,
                   kImgOverC = 5, kImgOverM = 6, kImgEasu = 7, kImgPostSrc = 8, kImgGlow0 = 9, kImgGlow1 = 10,
-                  kImgLut = 11, kImgShadow = 12, kImgRefl = 13, kImgFirst = 16 };
+                  kImgLut = 11, kImgShadow = 12, kImgRefl = 13,
+                  kImgAo0 = 14, kImgAo1 = 15, kImgAoZ = 16, kImgDepth = 17,   // the ambient occlusion's
+                  kImgFirst = 20 };
 // the samplers: the pool's filter (0 nearest - the original's software
 // devices - 1 bilinear, its 3D cards'), and the present's nearest clamp
 enum : uint32_t { kSampNearest = 0, kSampLinear = 1, kSampClamp = 2, kSampTrilinear = 3, kSampLinearClamp = 4,
@@ -299,6 +301,14 @@ public:
     // THE BLOOM and THE GRADE (D4c, Vulkan's post-pass - `post.frag`): any time,
     // no target to remake; the glow only where a draw bound a light map
     bool setBloom(float s) override { bloom_ = s < 0.0f ? 0.0f : s > 4.0f ? 4.0f : s; return true; }
+    // THE AMBIENT OCCLUSION's strength, 0 off - ON before `init` (the depth
+    // is made sampleable for it); once it is, the strength moves any time
+    // (Vulkan's rule, OMK's options menu)
+    bool setAmbientOcclusion(float s) override {
+        if (dev_ && !aoOk_) return false;
+        ao_ = s < 0.0f ? 0.0f : s > 4.0f ? 4.0f : s;
+        return true;
+    }
     bool setGrade(const float* rgb, int n) override {
         if (!rgb || n < 2) { lutN_ = 0; return true; }
         omk::lutStrip(rgb, n, lutData_);
@@ -420,6 +430,24 @@ private:
     Alloc shadowMem_;
     DkImageView shadowView_{};
     DkShader shShadow_{};
+    // THE AMBIENT OCCLUSION (the remaster's A4, Vulkan's `ao.frag`, its four
+    // modes): the frame's DEPTH read - made without `HwCompression` when it
+    // is asked (a compressed depth cannot be sampled), so asked BEFORE
+    // `init` - into a half-size view z (mode 3), the occlusion (0), blurred
+    // x (1) and y (2); the post-pass's final multiplies it in. The images
+    // NATIVE half size, drawn in their top-left `rs()`'s half (the dynamic
+    // upscale), as the post-pass's source is
+    static constexpr float kAoRadius = 60.0f;   // Vulkan's: ~60 cm, contact, not shade
+    float ao_ = 0.0f;
+    bool aoOk_ = false, aoMade_ = false, aoNow_ = false;
+    DkImage aoImg_[2]{}, aoZ_{};
+    Alloc aoMem_[2], aoZMem_;
+    DkImageView aoView_[2]{}, aoZView_{};
+    DkShader shAo_{};
+    int aoW_ = 0, aoH_ = 0;
+    float aoView4_[4] = {1.0f, 1.0f, 1.0f, 1.0f};   // tanH, tanV, the picture's w and h in render pixels
+    bool makeAo();
+    void recordAo();
     bool shadowMade_ = false, shadowLive_ = false;
     float shadowMvp_[16]{};
     float shadowStrength_ = 0.0f;
@@ -956,6 +984,11 @@ bool DekoRenderer::init(int w, int h) {
     // emitters' lights take the frame's light block's slots, as before
     tiledOk_ = loadShader("scene_tiled.frag", shTiled_) && loadShader("scene_tiled_cut.frag", shTiledCut_);
     if (!tiledOk_) std::printf("deko3d: no tiled modules - the emitters' lights by the nearest slots\n");
+    // ...and the ambient occlusion's, when it is asked
+    if (ao_ > 0.0f && !loadShader("ao.frag", shAo_)) {
+        std::printf("deko3d: no ambient occlusion module - no ambient occlusion\n");
+        ao_ = 0.0f;
+    }
     for (int m = 1; tiledOk_ && m < kVars; m += 2) {
         shTVar_[m][0] = shTiled_;
         shTVar_[m][1] = shTiledCut_;
@@ -1046,12 +1079,15 @@ bool DekoRenderer::makeTargets(int w, int h) {
     // `OMK_DEKO_NO_COMPRESS=1` makes them as before, for the A/B
     if (!makeImage(colour_, colourMem_, DkImageFormat_RGBA8_Unorm, w, h, DkImageFlags_UsageRender | rtCompress()) ||
         !makeImage(depth_, depthMem_, DkImageFormat_Z24S8, w, h,
-                   DkImageFlags_UsageRender | DkImageFlags_HwCompression) ||
+                   DkImageFlags_UsageRender | (ao_ > 0.0f ? 0u : static_cast<uint32_t>(DkImageFlags_HwCompression))) ||
         !makeImage(surfImg_, surfMem_, DkImageFormat_RGBA8_Unorm, w, h, DkImageFlags_Usage2DEngine))
         return false;
     dkImageViewDefaults(&colourView_, &colour_);
     dkImageViewDefaults(&depthView_, &depth_);
     writeDescriptor(kImgColour, colour_);
+    // the AO reads the depth (uncompressed for it, above): its descriptor
+    aoOk_ = ao_ > 0.0f;
+    if (aoOk_) writeDescriptor(kImgDepth, depth_);
     writeDescriptor(kImgSurface, surfImg_);
     if (!makeImage(overC_, overCMem_, DkImageFormat_R16_Uint, w, h, DkImageFlags_Usage2DEngine) ||
         !makeImage(overM_, overMMem_, DkImageFormat_R8_Unorm, w, h, DkImageFlags_Usage2DEngine))
@@ -1547,6 +1583,16 @@ void DekoRenderer::begin(const omk::View& view) {
     }
     inFrame_ = true;
     pushView(view);
+    // the ambient occlusion's camera: the last pass begun is the frame's own (Vulkan's)
+    if (aoOk_ && !reflectingNow_) {
+        omk::RCamera c = view.cam;
+        c.w = view.letterboxed() ? view.vw : w_;
+        c.h = view.letterboxed() ? view.vh : h_;
+        float s3[3], u3[3], f3[3], tH = 1.0f, tV = 1.0f;
+        omk::cameraBasis(c, s3, u3, f3, tH, tV);
+        aoView4_[0] = tH; aoView4_[1] = tV;
+        aoView4_[2] = static_cast<float>(rs(c.w)); aoView4_[3] = static_cast<float>(rs(c.h));
+    }
 
     // ---- THE FRAME'S BLOCKS, Vulkan's `begin` field for field (no tiles: D4)
     LightUbo ub{};
@@ -1673,7 +1719,7 @@ void DekoRenderer::begin(const omk::View& view) {
     if (!reflectingNow_) {
         halo_ = view.halo;
         if (lutDirty_ && lutN_ > 1 && !uploadLut()) lutN_ = 0;
-        postNow_ = ((bloom_ > 0.0f && poolLit_) || lutN_ > 1) && makePost();
+        postNow_ = ((bloom_ > 0.0f && poolLit_) || lutN_ > 1 || (aoOk_ && ao_ > 0.0f)) && makePost();
         lightMapNow_ = false;
     }
     bindFrameState(reflectingNow_ ? &reflView_ : postNow_ ? &postSrcView_ : &colourView_);
@@ -2727,21 +2773,97 @@ void DekoRenderer::postPass(const DkImageView* rt, int w, int h, uint32_t src, u
     dkCmdBufBindTexture(cb_, DkStage_Fragment, 1, dkMakeTextureHandle(glow, kSampLinearClamp));
     dkCmdBufBindTexture(cb_, DkStage_Fragment, 2,
                         dkMakeTextureHandle(lutMadeN_ > 1 ? kImgLut : kImgBlack, kSampLinearClamp));
-    dkCmdBufBindTexture(cb_, DkStage_Fragment, 3, dkMakeTextureHandle(kImgWhite, kSampLinearClamp));
+    dkCmdBufBindTexture(cb_, DkStage_Fragment, 3, dkMakeTextureHandle(aoNow_ ? kImgAo0 : kImgWhite, kSampLinearClamp));
     const PostPush p{{1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h)},
                      {1.0f / static_cast<float>(srcW), 1.0f / static_cast<float>(srcH)},
                      {dx, dy}, strength, mode,
-                     lutN_ > 1 && lutMadeN_ == lutN_ ? lutN_ : 0, 0, halo};
+                     lutN_ > 1 && lutMadeN_ == lutN_ ? lutN_ : 0, aoNow_ ? 1 : 0, halo};
     dkCmdBufPushConstants(cb_, pushUbo_.gpu(), pushUbo_.size, 0, sizeof p, &p);
     dkCmdBufDraw(cb_, DkPrimitive_Triangles, 3, 1, 0, 0);
     // its writes done before the next pass samples them
     dkCmdBufBarrier(cb_, DkBarrier_Fragments, DkInvalidateFlags_Image);
 }
 
+// THE AMBIENT OCCLUSION's images, made at the first frame that asks: two
+// R8 occlusion images and the R32F view z, the NATIVE size's half
+bool DekoRenderer::makeAo() {
+    if (aoMade_) return static_cast<bool>(aoZMem_);
+    aoMade_ = true;
+    aoW_ = std::max(1, w_ / 2);
+    aoH_ = std::max(1, h_ / 2);
+    if (!makeImage(aoImg_[0], aoMem_[0], DkImageFormat_R8_Unorm, aoW_, aoH_, DkImageFlags_UsageRender) ||
+        !makeImage(aoImg_[1], aoMem_[1], DkImageFormat_R8_Unorm, aoW_, aoH_, DkImageFlags_UsageRender) ||
+        !makeImage(aoZ_, aoZMem_, DkImageFormat_R32_Float, aoW_, aoH_, DkImageFlags_UsageRender)) {
+        std::printf("deko3d: the ambient occlusion's images could not be made - no ambient occlusion\n");
+        aoZMem_ = {};
+        aoOk_ = false;
+        return false;
+    }
+    dkImageViewDefaults(&aoView_[0], &aoImg_[0]);
+    dkImageViewDefaults(&aoView_[1], &aoImg_[1]);
+    dkImageViewDefaults(&aoZView_, &aoZ_);
+    writeDescriptor(kImgAo0, aoImg_[0]);
+    writeDescriptor(kImgAo1, aoImg_[1]);
+    writeDescriptor(kImgAoZ, aoZ_);
+    std::printf("deko3d: the remaster's ambient occlusion - %.2f, %dx%d (a REMASTER feature)\n",
+                static_cast<double>(ao_), aoW_, aoH_);
+    return true;
+}
+
+// Vulkan's four occlusion passes (`ao.frag`): the depth to the half-size view
+// z (mode 3), the occlusion into A (0), blurred x into B (1) and y back into
+// A (2) - each over the drawn part's half (`rs()`), its texels read whole
+// through `srcInv`. Bindings: 0 the depth, 1 the blur's source, 2 the view z,
+// 3 the frame's colour (a body's alpha 0: the sky to the occlusion)
+void DekoRenderer::recordAo() {
+    const DkShader* sh[2] = {&shFsq_, &shAo_};
+    dkCmdBufBindShaders(cb_, DkStageFlag_GraphicsMask, sh, 2);
+    lastFrag_ = nullptr;
+    dkCmdBufBindTexture(cb_, DkStage_Fragment, 0, dkMakeTextureHandle(kImgDepth, kSampClamp));
+    dkCmdBufBindTexture(cb_, DkStage_Fragment, 2, dkMakeTextureHandle(kImgAoZ, kSampClamp));
+    dkCmdBufBindTexture(cb_, DkStage_Fragment, 3, dkMakeTextureHandle(kImgPostSrc, kSampClamp));
+    const int dw = std::clamp(rs(w_) / 2, 1, aoW_), dh = std::clamp(rs(h_) / 2, 1, aoH_);
+    const float nearP = omk::kNearCut, farP = 200000.0f;   // `pushView`'s
+    // the VIEW Z over the WHOLE image (mode 3): past the drawn part the depth
+    // is the clear - the sky, no occlusion - where a z left by a larger frame
+    // darkened the picture's bottom and right edges (the console, 2026-11-29)
+    const auto pass = [&](const DkImageView* rt, uint32_t src, int mode) {
+        dkCmdBufBindRenderTargets(cb_, &rt, 1, nullptr);
+        const int pw = mode == 3 ? aoW_ : dw, ph = mode == 3 ? aoH_ : dh;
+        const DkViewport vp{0.0f, 0.0f, static_cast<float>(pw), static_cast<float>(ph), 0.0f, 1.0f};
+        const DkScissor sc{0, 0, static_cast<uint32_t>(pw), static_cast<uint32_t>(ph)};
+        dkCmdBufSetViewports(cb_, 0, &vp, 1);
+        dkCmdBufSetScissors(cb_, 0, &sc, 1);
+        dkCmdBufBindTexture(cb_, DkStage_Fragment, 1, dkMakeTextureHandle(src, kSampLinearClamp));
+        AoPush p{};
+        for (int i = 0; i < 4; ++i) p.view[i] = aoView4_[i];
+        p.depth[0] = farP / (farP - nearP);
+        p.depth[1] = -farP * nearP / (farP - nearP);
+        p.depth[2] = fog_ ? fogStart_ : 0.0f;
+        p.depth[3] = fog_ ? fogEnd_ : 0.0f;
+        p.radius = kAoRadius;
+        p.strength = ao_;
+        p.mode = mode;
+        p.srcInv[0] = 1.0f / static_cast<float>(aoW_);
+        p.srcInv[1] = 1.0f / static_cast<float>(aoH_);
+        dkCmdBufPushConstants(cb_, pushUbo_.gpu(), pushUbo_.size, 0, sizeof p, &p);
+        dkCmdBufDraw(cb_, DkPrimitive_Triangles, 3, 1, 0, 0);
+        dkCmdBufBarrier(cb_, DkBarrier_Fragments, DkInvalidateFlags_Image);   // read by the next
+    };
+    pass(&aoZView_, kImgPostSrc, 3);
+    pass(&aoView_[0], kImgPostSrc, 0);
+    pass(&aoView_[1], kImgAo0, 1);
+    pass(&aoView_[0], kImgAo1, 2);
+    // the post-pass's module back for what follows
+    const DkShader* psh[2] = {&shFsq_, &shPost_};
+    dkCmdBufBindShaders(cb_, DkStageFlag_GraphicsMask, psh, 2);
+}
+
 // Vulkan's `recordPost`: the glow (only where a draw bound a light map) - its
 // extraction at a quarter of the size, the two blurs, the halos in the rain -
 // then the final pass: the scene, the glow over it, the grade, into `colour_`
 void DekoRenderer::recordPost() {
+    aoNow_ = aoOk_ && ao_ > 0.0f && makeAo();   // the final pass multiplies it in (`post.frag`'s `ao`)
     const bool glow = bloom_ > 0.0f && lightMapNow_ && postProbe_ != 2;
     const bool halos = glow && halo_ > 0.0f;
     dkCmdBufBarrier(cb_, DkBarrier_Fragments, DkInvalidateFlags_Image);   // the scene's writes, sampled next
@@ -2767,6 +2889,8 @@ void DekoRenderer::recordPost() {
         // THE HALOS at the glow's size, once (`post.frag` mode 3: `srcInv` the frame's)
         if (halos) postPass(&glowView_[1], gw_, gh_, kImgGlow0, kImgBlack, w_, h_, 0.0f, 0.0f, 3, 0.0f, halo_);
     }
+    // THE AMBIENT OCCLUSION, before the final pass (Vulkan's order)
+    if (aoNow_) recordAo();
     // THE FINAL PASS by `post_comp` (`post.frag`'s mode 2 alone, the same
     // expressions): the whole module cost 1.47 ms of it on the Tegra, this one
     // 1.04 (2026-11-29, `todo/deko3d.md`)

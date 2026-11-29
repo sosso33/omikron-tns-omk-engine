@@ -271,6 +271,14 @@ void PlayState::worldDrawLists() {
     const bool castShadows = drawShadows && shadowQuality >= 2;
     view.shadow = omk::View::ShadowLight{};
     worldDrawShadowLight(castShadows);
+    // ...and EVERY BODY's draw marked a caster (`Draw::castsShadow`), mapped
+    // shadows or not: the mark is also the shaders' BODY - alpha 0, so a body
+    // neither glows (the bloom) nor takes or casts the ambient occlusion
+    // (`scene.frag`, `ao.frag`, `post.frag`). Marked only under mapped
+    // shadows, the Switch's fitted ones left its characters darkened by the
+    // AO (deko3d, 2026-11-29). The shadow map's pass still runs only under
+    // `view.shadow.on` (`runPass`), so the mark costs nothing without it
+    constexpr bool bodyMark = true;
     mark("lights");
     // ---- THE SHADOWS ------------------------------------------
     //
@@ -304,7 +312,7 @@ void PlayState::worldDrawLists() {
                 draws.push_back({keyOf(b.blend, b.cutout,
                                        static_cast<std::uint32_t>(b.material + base)),
                                  up->restGeo, b.start, b.count, b.blend, b.cutout,
-                                 litBody, castShadows});
+                                 litBody, bodyMark});
                 draws.back().meshPose = up->affine.data();
                 draws.back().meshPoses = up->mo->meshes.size();
                 draws.back().vertexLights = up->lightCount ? up->lights.data() : nullptr;
@@ -321,7 +329,7 @@ void PlayState::worldDrawLists() {
             draws.push_back({keyOf(b.blend, b.cutout,
                                    static_cast<std::uint32_t>(b.material + base)),
                              &up->posed, b.start, b.count, b.blend, b.cutout,
-                             up->ghost ? 0 : litBody, castShadows});
+                             up->ghost ? 0 : litBody, bodyMark});
     }
     for (const auto& up : crowd.staged) {
         if (!up->drawn || !up->mo) continue;
@@ -331,7 +339,7 @@ void PlayState::worldDrawLists() {
                 draws.push_back({keyOf(b.blend, b.cutout,
                                        static_cast<std::uint32_t>(b.material + base)),
                                  up->restGeo, b.start, b.count, b.blend, b.cutout,
-                                 litBody, castShadows});
+                                 litBody, bodyMark});
                 omk::Draw& dr = draws.back();
                 dr.meshPose = up->affine.data();
                 dr.meshPoses = up->mo->meshes.size();
@@ -347,7 +355,7 @@ void PlayState::worldDrawLists() {
             draws.push_back({keyOf(b.blend, b.cutout,
                                    static_cast<std::uint32_t>(b.material + base)),
                              &up->posed, b.start, b.count, b.blend, b.cutout,
-                             litBody, castShadows});
+                             litBody, bodyMark});
     }
     for (const auto& up : traffic.staged) {
         if (!up->drawn || !up->mo) continue;
@@ -357,7 +365,7 @@ void PlayState::worldDrawLists() {
                 draws.push_back({keyOf(b.blend, b.cutout,
                                        static_cast<std::uint32_t>(b.material + base)),
                                  up->atRest, b.start, b.count, b.blend, b.cutout,
-                                 litTraffic, castShadows});
+                                 litTraffic, bodyMark});
                 draws.back().meshPose = up->affine.data();
                 draws.back().meshPoses = up->mo->meshes.size();
             }
@@ -367,7 +375,7 @@ void PlayState::worldDrawLists() {
             draws.push_back({keyOf(b.blend, b.cutout,
                                    static_cast<std::uint32_t>(b.material + base)),
                              &up->posed, b.start, b.count, b.blend, b.cutout,
-                             litTraffic, castShadows});
+                             litTraffic, bodyMark});
     }
     // which path drew him, said when it changes - and counted, for the
     // runs that compare the two
@@ -392,7 +400,7 @@ void PlayState::worldDrawLists() {
             draws.push_back({keyOf(b.blend, b.cutout, static_cast<std::uint32_t>(
                                        b.material + static_cast<int>(playerTexBase))),
                              &playerBody.rest, b.start, b.count, b.blend, b.cutout,
-                             litBody, castShadows});
+                             litBody, bodyMark});
             draws.back().meshPose = playerBody.affine.data();
             draws.back().meshPoses = playerBody.meshes.size();
             draws.back().vertexLights = playerBody.lightCount ? playerBody.lights.data() : nullptr;
@@ -406,7 +414,7 @@ void PlayState::worldDrawLists() {
             draws.push_back({keyOf(b.blend, b.cutout, static_cast<std::uint32_t>(
                                        b.material + static_cast<int>(playerTexBase))),
                              &playerBody.posed, b.start, b.count, b.blend, b.cutout,
-                             underwater ? 0 : litBody, castShadows});   // the lit shimmer's colour is final
+                             underwater ? 0 : litBody, bodyMark});   // the lit shimmer's colour is final
     // FIRST PERSON: only the meshes the hide spared - flag 0x200000,
     // the left arm - cut out of the posed body batch by batch.
     static omk::Geometry playerArm;

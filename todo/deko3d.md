@@ -613,6 +613,23 @@ backend's own to follow (D3).
     (`flushUploads(false)`), their staging reused once it is passed
     (`upSettle`, at the next `stage`) - **0.6 ms** a step; the pool's loads
     still wait, as before.
+  * **2. THE AMBIENT OCCLUSION - DONE.** Vulkan's `ao.frag`, its four modes
+    (the half-size view z, the occlusion, the blurs x and y) recorded in the
+    post-pass before its final (`recordAo`), which multiplies it in (`post`'s
+    `ao`, texture 3); the depth made WITHOUT `HwCompression` when the AO is
+    asked before `init` (a compressed depth is not sampled) and read through
+    its own descriptor (`kImgDepth`); the images the NATIVE size's half,
+    drawn in `rs()`'s half (the dynamic upscale). On the console (upscale
+    held x1.5, `OMK_UPSCALE_FIXED`): **+~3 ms of GPU** (Anekbah 25.3 ->
+    28.3, Qalisar 28.8 -> 32.1); the darkening at contacts - walls' feet,
+    the pillar's base. Two faults on the way: (a) the CHARACTERS darkened -
+    the frontend marked a body `castsShadow` (the shaders' BODY: alpha 0, no
+    glow, no AO) only under MAPPED shadows, and the Switch's are fitted: a
+    shared bug, every body marked now (`playframe_world_draw.cpp`
+    `bodyMark`; the map's pass still runs only under `view.shadow.on`); (b)
+    a band along the bottom and right edges - past the drawn part the
+    occlusion read a stale view z: the z pass covers the whole image now,
+    the clear's depth there the sky. 112k darkened pixels -> 39k.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side

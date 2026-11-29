@@ -280,7 +280,7 @@ void PlayState::remasterSetup() {
                    : !preset.empty() ? pv("ao") : 0.0f;
         if (aoStrength > 0.0f)
             std::printf("ao: %.2f - a REMASTER feature: ambient occlusion at contacts, from the frame's depth, "
-                        "drawn by Vulkan only\n", static_cast<double>(aoStrength));
+                        "drawn by Vulkan and deko3d\n", static_cast<double>(aoStrength));
         if (relief > 0.0f) {
             // ...from the pack's NORMAL MAPS where it has them (B3, `<key>_n.png`),
             // the brightness elsewhere
