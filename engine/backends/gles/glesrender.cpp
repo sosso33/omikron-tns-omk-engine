@@ -1669,10 +1669,35 @@ private:
     int timerAt_ = 0;
     bool timerOpen_ = false;
     void timerInit();
+    // THE LADDER (`OMK_GLES_LADDER=1`, `todo/deko3d.md` - deko3d's ladder's
+    // twin): GPU timestamps at the frame's start, the shadow pass's end
+    // (`begin`), the reflection's end, the post-pass's start and end, and the
+    // frame's end before the swap - a ring of frames, each read when answered
+    using QCounter = void (*)(GLuint, GLenum);
+    QCounter qCounter_ = nullptr;
+    static constexpr int kLadRing = 4, kLadPts = 6;
+    GLuint ladQ_[kLadRing][kLadPts] = {};
+    unsigned ladMarked_[kLadRing] = {};
+    bool ladUsed_[kLadRing] = {};
+    int ladAt_ = 0;
+    bool ladOpen_ = false;
+    void ladMark(int k);
+    void ladRead();
 #endif
+    bool ladder_ = false;
+    double ladSum_[5] = {}, ladTotal_ = 0.0;
+    long ladFrames_ = 0, ladRefl_ = 0;
 public:
     double gpuFrameMs() const override { return gpuMs_; }
     void timerFrameEnd();
+    // shadow, reflection, the frame's draws, post-pass, present (+ the rest), total;
+    // [6] the frames, [7] those with a reflection. Reset on reading.
+    void takeLadder(double out[8]) {
+        const double n = ladFrames_ > 0 ? static_cast<double>(ladFrames_) : 1.0;
+        for (int k = 0; k < 5; ++k) { out[k] = ladSum_[k] / n; ladSum_[k] = 0.0; }
+        out[5] = ladTotal_ / n; out[6] = static_cast<double>(ladFrames_); out[7] = static_cast<double>(ladRefl_);
+        ladTotal_ = 0.0; ladFrames_ = ladRefl_ = 0;
+    }
 private:
     int  filter_ = 0;        // 0 nearest (the software devices), 1 bilinear (a 3D card), 2 trilinear
     int  aniso_ = 1;         // asked; 1 is off
@@ -3060,6 +3085,8 @@ void GlesRenderer::begin(const View& view) {
             timerOpen_ = true;
         }
     }
+    ladMark(0);   // (a no-op when the shadow pass opened the frame's ladder)
+    ladMark(1);
 #endif
     beginPass(view);
 }
@@ -3083,14 +3110,67 @@ void GlesRenderer::timerInit() {
 #endif
     if (qGen_ && qBegin_ && qEnd_ && qGetU_ && qGetU64_) qGen_(kTimerRing, timerQ_);
     else qGen_ = nullptr;
+    ladder_ = omk::envFlag("OMK_GLES_LADDER");
+#if defined(__SWITCH__)
+    if (qGen_ && ladder_) qCounter_ = reinterpret_cast<QCounter>(eglGetProcAddress("glQueryCounterEXT"));
+#endif   // (the Mac's GL 2.1 names no timestamp query: the ladder is the Switch's)
+    if (qCounter_) for (auto& f : ladQ_) qGen_(kLadPts, f);
+    if (ladder_)
+        std::printf("gles: the ladder %s\n", qCounter_ ? "on - GPU timestamps per pass (OMK_GLES_LADDER)"
+                                                     : "refused - no glQueryCounterEXT");
     std::printf("gles: the GPU timer %s\n", qGen_ ? "on - each frame's GPU time, begin to swap (`gpuFrameMs`)"
                                                   : "absent - the context names no timer query");
+}
+#endif
+
+#if OMK_GLES_TIMER
+// the ladder's point k: the first mark of a frame opens its slot (skipped,
+// and the frame unmeasured, while that slot's last answer is not read)
+void GlesRenderer::ladMark(int k) {
+    if (!qCounter_) return;
+    if (!ladOpen_) {
+        if (k != 0 || ladUsed_[ladAt_]) return;
+        ladOpen_ = true;
+        ladMarked_[ladAt_] = 0;
+    } else if (k == 0) {
+        return;
+    }
+    qCounter_(ladQ_[ladAt_][k], 0x8E28 /* GL_TIMESTAMP_EXT */);
+    ladMarked_[ladAt_] |= 1u << k;
+}
+// the oldest frame of the ring, when all its marks are answered: the spans
+// between them (a point not marked - no reflection, no post - takes the one
+// before it, its span 0)
+void GlesRenderer::ladRead() {
+    const int f = ladAt_;
+    if (!ladUsed_[f]) return;
+    unsigned long long t[kLadPts] = {};
+    for (int k = 0; k < kLadPts; ++k) {
+        if (!(ladMarked_[f] & (1u << k))) { t[k] = k ? t[k - 1] : 0; continue; }
+        GLuint ready = 0;
+        qGetU_(ladQ_[f][k], GL_QUERY_RESULT_AVAILABLE_EXT, &ready);
+        if (!ready) return;
+        qGetU64_(ladQ_[f][k], GL_QUERY_RESULT_EXT, &t[k]);
+    }
+    ladUsed_[f] = false;
+    if (!(ladMarked_[f] & 1u) || !(ladMarked_[f] & (1u << 5))) return;
+    for (int k = 0; k < 5; ++k) ladSum_[k] += static_cast<double>(t[k + 1] - t[k]) / 1e6;
+    ladTotal_ += static_cast<double>(t[5] - t[0]) / 1e6;
+    ++ladFrames_;
+    if (ladMarked_[f] & (1u << 2)) ++ladRefl_;
 }
 #endif
 
 // ...the frame closed and the oldest answer read, never waited for
 void GlesRenderer::timerFrameEnd() {
 #if OMK_GLES_TIMER
+    if (ladOpen_) {
+        ladMark(5);
+        ladUsed_[ladAt_] = true;
+        ladOpen_ = false;
+        ladAt_ = (ladAt_ + 1) % kLadRing;
+        ladRead();
+    }
     if (!qGen_ || !timerOpen_) return;
     qEnd_(GL_TIME_ELAPSED_EXT);
     timerOpen_ = false;
@@ -3375,6 +3455,9 @@ bool GlesRenderer::uploadNormals(const Geometry* g) {
 // holds on the CPU, as the scene pass does.
 void GlesRenderer::shadowPass(const View& v, std::span<const Draw> casters) {
     if (!shadowMap_ || !v.shadow.on || casters.empty()) return;
+#if OMK_GLES_TIMER
+    ladMark(0);   // the frame's ladder opens at its shadow pass
+#endif
     const float R = v.shadow.radius > 1.0f ? v.shadow.radius : 1.0f;
     float f[3] = {v.shadow.dir[0], v.shadow.dir[1], v.shadow.dir[2]};
     const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
@@ -3710,7 +3793,13 @@ void GlesRenderer::end() {
     // the post: the GLOW only where a draw bound a light map - with none,
     // every texel's light is 0 and the copy, the three passes and the blend
     // would move no pixel (`runPost`)
+#if OMK_GLES_TIMER
+    ladMark(3);
+#endif
     if ((bloom_ > 0.0f && lightMapNow_) || lutN_ > 1) runPost();
+#if OMK_GLES_TIMER
+    ladMark(4);
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     dirty_ = true;
 #if OMK_REMASTER
@@ -4317,6 +4406,11 @@ bool glesRetarget(Renderer* r, int samples, int ss, float up) {
 // the draw-state cache on or off, for a probe that compares the two
 void glesSetStateCache(Renderer* r, bool on) {
     if (auto* g = dynamic_cast<GlesRenderer*>(r)) g->setStateCache(on);
+}
+// the ladder's means since the last call (`OMK_GLES_LADDER`, `takeLadder`)
+void glesTakeLadder(Renderer* r, double out[8]) {
+    for (int k = 0; k < 8; ++k) out[k] = 0.0;
+    if (auto* g = dynamic_cast<GlesRenderer*>(r)) g->takeLadder(out);
 }
 void glesTimerEnd(Renderer* r) {
     if (r) static_cast<GlesRenderer*>(r)->timerFrameEnd();

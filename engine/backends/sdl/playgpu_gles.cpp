@@ -318,6 +318,15 @@ bool PlayState::gpuRetarget(int samples, int ss, float up, float) {
 
 void PlayState::gpuReportTimings() {
     if (glRen) {
+        {
+            // THE LADDER (`OMK_GLES_LADDER=1`): deko3d's split, on GLES
+            double l[8];
+            omk::glesTakeLadder(glRen, l);
+            if (l[6] > 0)
+                std::printf("frame %ld gles ladder (GPU ms, mean of %.0f): shadow %.2f, reflection %.2f (%.0f frames), "
+                            "the frame's draws %.2f, post-pass %.2f, present and the rest %.2f; total %.2f\n",
+                            frameNo, l[6], l[0], l[1], l[7], l[2], l[3], l[4], l[5]);
+        }
         double g[4];
         omk::glesTakeTimings(g);
         std::printf("frame %ld gles (ms, mean of 60): glReadPixels %.1f, to-565 %.1f, "

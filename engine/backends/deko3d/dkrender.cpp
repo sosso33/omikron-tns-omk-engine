@@ -361,6 +361,10 @@ private:
     static void addCmdMem(void* user, DkCmdBuf cb, size_t minReq);
     bool loadShader(const char* name, DkShader& sh);
     bool makeImage(DkImage& img, Alloc& mem, DkImageFormat fmt, int w, int h, uint32_t flags, uint32_t levels = 1);
+    static uint32_t rtCompress() {
+        static const bool off = omk::envFlag("OMK_DEKO_NO_COMPRESS");
+        return off ? 0u : static_cast<uint32_t>(DkImageFlags_HwCompression);
+    }
     void writeDescriptor(uint32_t slot, const DkImage& img);
     uint32_t takeSlot();
     void waitFrame();
@@ -902,7 +906,11 @@ bool DekoRenderer::makeTargets(int w, int h) {
     // (no `Usage2DEngine`: the readback's copy is the copy engine's, and works
     // without it - checked on the console. Suspected of the upscale's cost,
     // it was not: the present 9.92 ms with or without the flag)
-    if (!makeImage(colour_, colourMem_, DkImageFormat_RGBA8_Unorm, w, h, DkImageFlags_UsageRender) ||
+    // COMPRESSED (2026-11-29, `todo/deko3d.md`): the scene's colour, the
+    // post-pass's source and the reflection carry `HwCompression` - fast
+    // clears and less traffic for every pass that writes or reads them;
+    // `OMK_DEKO_NO_COMPRESS=1` makes them as before, for the A/B
+    if (!makeImage(colour_, colourMem_, DkImageFormat_RGBA8_Unorm, w, h, DkImageFlags_UsageRender | rtCompress()) ||
         !makeImage(depth_, depthMem_, DkImageFormat_Z24S8, w, h,
                    DkImageFlags_UsageRender | DkImageFlags_HwCompression) ||
         !makeImage(surfImg_, surfMem_, DkImageFormat_RGBA8_Unorm, w, h, DkImageFlags_Usage2DEngine))
@@ -2087,7 +2095,7 @@ bool DekoRenderer::uploadLightMap(const omk::PackImage& rep, DTex& t) {
 bool DekoRenderer::makeReflection() {
     if (reflMade_) return static_cast<bool>(reflMem_);
     reflMade_ = true;
-    if (!makeImage(refl_, reflMem_, DkImageFormat_RGBA8_Unorm, rs(w_), rs(h_), DkImageFlags_UsageRender)) {
+    if (!makeImage(refl_, reflMem_, DkImageFormat_RGBA8_Unorm, rs(w_), rs(h_), DkImageFlags_UsageRender | rtCompress())) {
         std::printf("deko3d: the water reflection's image could not be made - no reflections\n");
         return false;
     }
@@ -2321,7 +2329,7 @@ bool DekoRenderer::makePost() {
     gw_ = std::max(1, w_ / 4);
     gh_ = std::max(1, h_ / 4);
     // the scene's picture in RGBA8, the glow's two in half floats (Vulkan's)
-    if (!makeImage(postSrc_, postSrcMem_, DkImageFormat_RGBA8_Unorm, w_, h_, DkImageFlags_UsageRender) ||
+    if (!makeImage(postSrc_, postSrcMem_, DkImageFormat_RGBA8_Unorm, w_, h_, DkImageFlags_UsageRender | rtCompress()) ||
         !makeImage(glow_[0], glowMem_[0], DkImageFormat_RGBA16_Float, gw_, gh_, DkImageFlags_UsageRender) ||
         !makeImage(glow_[1], glowMem_[1], DkImageFormat_RGBA16_Float, gw_, gh_, DkImageFlags_UsageRender)) {
         std::printf("deko3d: the post-pass's images could not be made - no bloom, no grade\n");

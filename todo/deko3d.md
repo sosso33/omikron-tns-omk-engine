@@ -660,6 +660,59 @@ backend's own to follow (D3).
       glow measures 0.85 - either that step does not reach deko3d's
       `bloom_`, or the ladder's 60-frame line is not the step's (the two
       clocks are not aligned). Not yet read.
+  * **GLES PASS BY PASS, 2026-11-29 - `OMK_GLES_LADDER=1`.** GLES on the
+    Switch gained deko3d's ladder: `glQueryCounterEXT` timestamps
+    (`GL_TIMESTAMP_EXT`, EXT_disjoint_timer_query) at the frame's start
+    (its shadow pass, else `begin`), `begin`, the reflection's end, the
+    post-pass's start and end, and the frame's end before the swap; a
+    ring of four frames, each read when answered, the means said every 60
+    frames ("gles ladder (GPU ms, mean of N): shadow, reflection, the
+    frame's draws, post-pass, present and the rest; total"). Its total
+    agrees with GLES's own `gpuFrameMs` within 0.2 ms. Found reading it:
+    GLES's `gpuFrameMs` opens at `begin`, AFTER `shadowPass` (`runPass`
+    records the shadow first) - so GLES's GPU column never counted its
+    shadow pass, where deko3d's does (inside its "state+blocks" rung,
+    0.05-0.34 ms, so the bias is small). Both NROs of `051dada`, three
+    steps, four places; GPU ms, GLES / deko3d (deko3d's draws + clears
+    against GLES's draws, which include its clears):
+
+    | place, step | reflection | the frame's draws | post-pass | present (+ the rest) | GPU |
+    |---|---|---|---|---|---|
+    | Anekbah, original | - | 5.26 / 4.21 | - | 0.31 / 1.14 | 5.4 / 5.6 |
+    | Anekbah, remaster | - | 5.82 / 6.57 | 1.98 / 2.59 | 1.21 / 1.14 | 9.1 / 10.9 |
+    | canal, original | - | 8.15 / 6.08 | - | 0.27 / 1.14 | 8.4 / 7.4 |
+    | canal, remaster | 4.67 / 5.61 | 9.17 / 10.20 | 2.01 / 2.52 | 1.11 / 1.14 | 17.1 / 19.6 |
+    | neon street, original | - | 6.74 / 4.95 | - | 0.24 / 1.14 | 7.1 / 6.3 |
+    | neon street, remaster | 2.98 / 2.91 | 8.02 / 8.92 | 1.74 / 2.51 | 1.13 / 1.14 | 13.8 / 15.7 |
+    | walkway, original | - | 5.36 / 5.17 | - | 0.16 / 1.14 | 5.4 / 6.5 |
+    | walkway, remaster | 4.36 / 5.01 | 6.10 / 8.43 | 1.75 / 2.49 | 1.14 / 1.14 | 13.3 / 17.3 |
+
+    * In the ORIGINAL deko3d's draws are the faster (by up to 2 ms); what
+      it loses there is the present - GLES's ~0.25 ms against 1.14 - and
+      0.3 ms of "state+blocks". GLES's present program (`kPresentFrag`)
+      is the same arithmetic in floats with a Bayer TEXTURE; its "present
+      and the rest" rises to ~1.1 in the remaster, so something else of
+      the remaster's lands after its post-pass there - not yet read.
+    * In the REMASTER deko3d loses in the frame's draws (0.7-2.3 ms, the
+      walkway's floors most), the post-pass (0.5-0.75 ms: the same passes
+      and shader text; GLES even copies the frame out first) and the
+      reflection at the canal and the walkway (0.65-0.95 ms).
+    * The scene's colour, the post-pass's source and the reflection were
+      made WITHOUT hardware compression (`makeTargets`, `makeReflection`,
+      `makePost`) - no fast clear (deko3d's clears 0.36-0.57 ms) and full
+      traffic for every pass over them. Tried next:
+  * **THE SCENE'S IMAGES COMPRESSED, 2026-11-29 - 0.3-0.5 ms every row.**
+    `colour_`, `postSrc_` and `refl_` now carry `DkImageFlags_HwCompression`
+    (`rtCompress()`; `OMK_DEKO_NO_COMPRESS=1` makes them as before). The
+    same four places and three steps, deko3d GPU ms before -> after: the
+    original 5.6 -> 5.2, 7.4 -> 7.1, 6.3 -> 5.9, 6.5 -> 6.2; the remaster
+    10.9 -> 10.5, 19.6 -> 19.1, 15.7 -> 15.3, 17.3 -> 16.8; the pack alone
+    9.5 -> 9.2, 12.1 -> 11.8, 10.2 -> 9.9, 9.9 -> 9.5 (Anekbah, the canal,
+    the neon street, the walkway). Nearly all of it is the clears (0.36-
+    0.57 -> 0.13-0.16 ms); the draws, the reflection and the post-pass
+    hardly move. The readback (the copy engine's `CopyImageToBuffer` from
+    a compressed `colour_`) reads it right: the neon street's shots are
+    the same picture as before but for the walkers.
   * A reader's report, 2026-11-29: "the options always show OpenGL as the
     graphics API, even on the deko3d build" (the sneak's options). Run on
     the console, the deko3d NRO's video page reads `[Accélération 3D|deko3d

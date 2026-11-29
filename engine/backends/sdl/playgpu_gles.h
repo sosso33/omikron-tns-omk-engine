@@ -11,6 +11,7 @@ namespace omk {
 Renderer* makeGlesRenderer();
 bool glesPresentSurface(Renderer*, const Surface&, int winW, int winH);
 bool glesPresentWorld(Renderer*, int vy, int vh, int frameW, int frameH, int winW, int winH);
+void glesTakeLadder(Renderer*, double out[8]);   // OMK_GLES_LADDER's per-pass GPU ms
 void glesTimerEnd(Renderer*);   // the GPU timer's frame closed, before the swap (`gpuFrameMs`)
 void glesTakeTimings(double out[4]);
 std::string glesFrameReport();

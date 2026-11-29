@@ -169,6 +169,9 @@ bool GlesRenderer::drawWaterScene(const View& v, const View& refl, std::span<con
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, reflTex_);
     glActiveTexture(GL_TEXTURE0);
+#if OMK_GLES_TIMER
+    ladMark(2);   // the ladder: the reflection's end
+#endif
     beginPass(v);   // the same frame as the reflection's pass: one `frameNo_`
     waterStrength_ = strength;
     for (int k = 0; k < 3; ++k) waterEye_[k] = v.cam.eye[k];

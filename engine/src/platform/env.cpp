@@ -38,6 +38,9 @@ constexpr const char* kSwitches[] = {
     "OMK_DEKO_FSR_AMD",         // A/B deko3d: the upscale through AMD's FSR header (uam) instead of GLES's float transcription (todo/deko3d.md)
     "OMK_DEKO_FULL",            // A/B deko3d: the full scene shader on every draw, not the original's module where it may (todo/deko3d.md)
     "OMK_DEKO_LADDER",          // deko3d: a timestamp at each rung of a frame, each span's GPU ms said every 60 frames (todo/deko3d.md)
+    "OMK_DEKO_NO_COMPRESS",     // A/B deko3d: the scene's colour, the post-pass's source and the reflection made without hardware compression, as before 2026-11-29 (todo/deko3d.md)
+    "OMK_DEKO_POST_PROBE",      // =N deko3d: the post-pass and the reflection taken apart (1 no post-pass, 2 no glow, 3 the reflection's pass empty, 4 the whole post.frag's final pass, 9 cycling; todo/deko3d.md)
+    "OMK_DEKO_PRESENT_PROBE",   // =N deko3d: the present pass taken apart (1 a black shader, 2 no dither, 3 no draw, 4 the integer module, 9 cycling; todo/deko3d.md)
     "OMK_DEKO_PROBE",           // =N deko3d: one part of the scene's GPU time taken away (1 trivial shader, 2 no cutout shader, 3 no pixel, 4 one push a draw, 5 a ring of blocks, 6 no draw, 7 no pixel nor state change)
     "OMK_DEKO_SHADOW_FLIP",     // =1 A/B deko3d: the mapped shadow's depth pass drawn Y-negated as the scene's projection is - a false streak (todo/deko3d.md D4d)
     "OMK_DEKO_SLOTS",           // =1..3 deko3d: frames in flight (default 2; 1 one frame at a time, as first light) (todo/deko3d.md)
@@ -64,6 +67,7 @@ constexpr const char* kSwitches[] = {
     "OMK_GL1_OFFSCREEN",        // GL1, the SDL build on Mac OS X: the offscreen target and its readback kept, not the window's own context
     "OMK_GL1_PER_CORNER",       // GL1: every draw submitted corner by corner, not in the original's shape (--gl1-per-corner)
     "OMK_GL1_WINDOW",           // =WxH GL1: the window opened at that size instead of the frame's - the scaled present (engine: gl1 window fit)
+    "OMK_GLES_LADDER",          // GLES on the Switch: GPU timestamps per pass - shadow, reflection, draws, post, present - said every 60 frames (todo/deko3d.md)
     "OMK_GLES_NO_HIGHP",        // GLES: the fragment stage taken for one with no highp float - the upscale refused (engine: gles upscale)
     "OMK_GLES_NO_STATE_CACHE",  // GLES: the draw-state cache off (engine: gles state cache)
     "OMK_GLES_WINDUMP",         // =<path> GLES: the window's own picture written on the last frame (engine: gles overlay)
