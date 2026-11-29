@@ -330,6 +330,9 @@ public:
         return true;
     }
     bool drawsPixelLights() const override { return true; }
+    // THE RELIEF (the tiled module's, `View::relief`): the pack's normal maps
+    // asked of it (`remasterConfigure`) and bound a draw at texture 3
+    bool drawsRelief() const override { return true; }
     int maxPixelLights() const override { return omk::View::kMaxGpuLights; }
     // the emitters' lights: the nearest in the frame's light block - or, on
     // (`setEmitterLights`) with the tiled modules loaded, ALL of them TILED
@@ -452,6 +455,7 @@ private:
     float shadowMvp_[16]{};
     float shadowStrength_ = 0.0f;
     uint32_t boundEmis_ = kImgBlack;
+    uint32_t boundNmap_ = kImgFlat;
     void pushView(const omk::View& v);
     // the buffer this frame draws `g` from, its contents current - or nullptr
     const Alloc* uploadGeometry(const omk::Geometry* g);
@@ -775,10 +779,16 @@ private:
         DkImage emImg{};
         Alloc emMem;
         uint32_t emSlot = kImgBlack;
+        // its NORMAL MAP (the pack's `_n`, the relief's - the tiled module's
+        // texture 3): the flat one, alpha 0 ("none"), where it has none
+        DkImage nmImg{};
+        Alloc nmMem;
+        uint32_t nmSlot = kImgFlat;
     };
     std::vector<const DTex*> texOf_;   // the pool's index -> its texture (nullptr: none)
     bool uploadBlocks(const omk::PackBlocks& z, DTex& out);   // a pack KTX2's levels, as they are
     bool uploadLightMap(const omk::PackImage& rep, DTex& t);  // its `_e`: BC4 blocks, or R8 bytes
+    bool uploadNormalMap(const omk::PackImage& rep, DTex& t); // its `_n`: BC7 blocks, or RGBA8 bytes
     struct Uploaded {
         omk::PixelBuffer idx, pal;   // the storage held, so its address cannot come back as another texture's
         bool used = false;
@@ -1436,6 +1446,7 @@ void DekoRenderer::bindFrameState(const DkImageView* target) {
     // Switch's pack carries no normal maps; the relief, if asked, reads the
     // texture's brightness)
     dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexNmap, dkMakeTextureHandle(kImgFlat, samp));
+    boundNmap_ = kImgFlat;
     // the WATER REFLECTION drawn this frame, read by the frame's pass (never
     // by its own); black otherwise
     dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexRefl,
@@ -1981,6 +1992,16 @@ void DekoRenderer::submitOne(const omk::Draw& d, bool posed, uint32_t poseOff) {
         }
         lightMapNow_ |= em != kImgBlack;
     }
+    // THE RELIEF's normal map (texture 3, the tiled module's `nmap`): the
+    // texture's own, else the flat one (alpha 0: the relief from brightness)
+    {
+        const DTex* nt = slot < texOf_.size() ? texOf_[slot] : nullptr;
+        const uint32_t nm = nt ? nt->nmSlot : kImgFlat;
+        if (nm != boundNmap_) {
+            dkCmdBufBindTexture(cb_, DkStage_Fragment, kTexNmap, dkMakeTextureHandle(nm, sampler()));
+            boundNmap_ = nm;
+        }
+    }
     // THE WATER's mode (Vulkan's): 1 a water draw adding the reflection, 3 a
     // REFLECTING FLOOR's run (`Draw::reflect`) in the frame's pass, 2 the
     // reflection's pass (below the plane discarded); a WET floor's darkening
@@ -2467,6 +2488,32 @@ bool DekoRenderer::uploadLightMap(const omk::PackImage& rep, DTex& t) {
     return true;
 }
 
+// a texture's NORMAL MAP (the pack's `_n`, the relief's - `scene.frag` reads
+// its rgb as the normal, its alpha > 0 as "there is one"): the BC7 block file
+// as it is (`texpack_tool switchpack`'s normalMax), or the decoded RGBA8
+bool DekoRenderer::uploadNormalMap(const omk::PackImage& rep, DTex& t) {
+    if (!rep.normalZ.empty()) {
+        DTex n;
+        if (!uploadBlocks(rep.normalZ, n) || n.slot == kImgWhite) return false;
+        t.nmImg = n.img; t.nmMem = n.mem; t.nmSlot = n.slot;
+        return true;
+    }
+    if (rep.normal.empty() || rep.nw < 1 || rep.nh < 1) return false;
+    const uint32_t bytes = static_cast<uint32_t>(rep.nw) * static_cast<uint32_t>(rep.nh) * 4;
+    Alloc st;
+    if (!makeImage(t.nmImg, t.nmMem, DkImageFormat_RGBA8_Unorm, rep.nw, rep.nh, 0) || !stage(bytes, st)) return false;
+    std::memcpy(st.cpu(), rep.normal.data(), std::min<std::size_t>(bytes, rep.normal.size()));
+    DkImageView v;
+    dkImageViewDefaults(&v, &t.nmImg);
+    const DkCopyBuf src{st.gpu(), 0, 0};
+    const DkImageRect r{0, 0, 0, static_cast<uint32_t>(rep.nw), static_cast<uint32_t>(rep.nh), 1};
+    dkCmdBufCopyBufferToImage(upCb_, &src, &v, &r, 0);
+    t.nmSlot = takeSlot();
+    if (t.nmSlot == kImgWhite) { t.nmSlot = kImgFlat; return false; }
+    writeDescriptor(t.nmSlot, t.nmImg);
+    return true;
+}
+
 // ---- THE WATER REFLECTION (D4e) ---------------------------------------------
 //
 // Vulkan's `drawWaterScene`: the draws above the plane through the REFLECTED
@@ -2921,6 +2968,10 @@ void DekoRenderer::poolTextures(std::span<const omk::Texture> t) {
             images_.free(it->second.t->emMem);
             freeSlots_.push_back(it->second.t->emSlot);
         }
+        if (it->second.t->nmSlot >= kImgFirst) {
+            images_.free(it->second.t->nmMem);
+            freeSlots_.push_back(it->second.t->nmSlot);
+        }
         it = uploaded_.erase(it);
     }
     texSlot_.assign(t.size(), kImgWhite);
@@ -2984,6 +3035,7 @@ DekoRenderer::Uploaded DekoRenderer::uploadOne(const omk::Texture& x, const omk:
         u.t->sv = static_cast<float>(rep->h) / static_cast<float>(x.height);
         ++blocks; ++fresh;
         lit += uploadLightMap(*rep, *u.t) ? 1 : 0;
+        uploadNormalMap(*rep, *u.t);
         return u;
     }
     const bool rgbaRep = hasRep && rep->colourZ.empty() && !rep->rgba.empty();
@@ -3010,6 +3062,7 @@ DekoRenderer::Uploaded DekoRenderer::uploadOne(const omk::Texture& x, const omk:
         ++fresh;
     }
     if (hasRep) lit += uploadLightMap(*rep, *u.t) ? 1 : 0;
+    if (hasRep) uploadNormalMap(*rep, *u.t);
     return u;
 }
 

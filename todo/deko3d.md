@@ -630,6 +630,21 @@ backend's own to follow (D3).
     a band along the bottom and right edges - past the drawn part the
     occlusion read a stale view z: the z pass covers the whole image now,
     the clear's depth there the sky. 112k darkened pixels -> 39k.
+  * **3. THE RELIEF - DONE.** `drawsRelief()` true; each texture's NORMAL
+    MAP (`uploadNormalMap`: the pack's `_n` BC7 blocks, or the decoded
+    RGBA8) uploaded with it, freed with it, bound a draw at texture 3 (the
+    flat one, alpha 0, where it has none) - the tiled module's `relief()`.
+    The Switch's pack had none (`switchpack` left them out: GLES draws no
+    relief): `texpack_tool switchpack <pack> <out> 512 256 256` - the new
+    fifth argument the normal maps' cap - adds the 1259 at 256x256 (BC7,
+    the same blocks, levels above the cap dropped); the archive 426.6 ->
+    537.6 MB, put on the card (`remaster/pack/pack.omkp`, 116 s at 4.7
+    MB/s). On the console (upscale held x1.5, `--relief 0` beside the
+    preset's 2): **+0.3-0.7 ms of GPU** (Anekbah 27.7 -> 28.3, Qalisar 31.6
+    -> 31.9); 72k pixels at Qalisar move (the floor's grain under the
+    neon's light), 7.6k at Anekbah. The relief rides the tiled module, so
+    only under per-pixel lighting (`v.relief` is the preset's only when
+    tiled).
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and
   equal in the picture, `make switch` builds it and GLES stays a flag.
   * **THE GATE MEASURED, 2026-11-28 - NOT MET.** The first side-by-side

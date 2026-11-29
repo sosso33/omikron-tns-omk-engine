@@ -65,7 +65,7 @@
 //                                           the pack) - w*h 565 - "@filmframe hd
 //                                           <0|1> size <w>x<h> frames <n>
 //                                           duration <s>"
-//     texpack_tool switchpack <pack> <out> <colourMax> <lightMax>
+//     texpack_tool switchpack <pack> <out> <colourMax> <lightMax> [normalMax]
 //                                           THE SWITCH'S PACK (`todo/switch-port.md`):
 //                                           every BC7 colour and BC4 light map
 //                                           of <pack> (the desktop's KTX2s, the
@@ -622,7 +622,10 @@ int lights(const std::string& pack, const std::string& model) {
 // dropped. The Switch's Mesa decodes ASTC on the CPU (~221 ms a 1024 with its
 // mips, against 6-8 for BC1/BC3/BC4/BC7 - `glesrender_remaster.inl`'s upload
 // probe, 2026-11-26), and its card is small.
-int switchpack(const std::string& src, const std::string& dst, int colourMax, int lightMax) {
+// `normalMax` above 0: the NORMAL MAPS too (`<key>_n.bc7.ktx2`, the relief's -
+// deko3d draws it, `todo/deko3d.md` "the remaster's missing three"), capped
+// at it; 0 leaves them out, as before (GLES draws no relief)
+int switchpack(const std::string& src, const std::string& dst, int colourMax, int lightMax, int normalMax = 0) {
     std::error_code ec;
     fs::create_directories(dst, ec);
     int made = 0, kept = 0, failed = 0;
@@ -632,7 +635,8 @@ int switchpack(const std::string& src, const std::string& dst, int colourMax, in
         const std::string name = e.path().filename().string();
         const bool colour = name.size() == 25 && name.compare(16, 9, ".bc7.ktx2") == 0;
         const bool light = name.size() == 27 && name.compare(16, 11, "_e.bc4.ktx2") == 0;
-        if (!colour && !light) continue;
+        const bool normal = normalMax > 0 && name.size() == 27 && name.compare(16, 11, "_n.bc7.ktx2") == 0;
+        if (!colour && !light && !normal) continue;
         const fs::path out = fs::path(dst) / name;
         if (fs::exists(out) && fs::last_write_time(out) >= fs::last_write_time(fs::canonical(e.path()))) {
             ++kept;
@@ -649,7 +653,7 @@ int switchpack(const std::string& src, const std::string& dst, int colourMax, in
             ++failed;
             continue;
         }
-        const int cap = colour ? colourMax : lightMax;
+        const int cap = colour ? colourMax : normal ? normalMax : lightMax;
         std::size_t first = 0;
         int w = k.w, h = k.h;
         while (first + 1 < k.levels.size() && std::max(w, h) > cap) {
@@ -673,7 +677,8 @@ int switchpack(const std::string& src, const std::string& dst, int colourMax, in
         std::fclose(f);
         ++made;
         bytes += o.size();
-        ++sizes[std::string(colour ? "bc7 " : "bc4 ") + std::to_string(w) + "x" + std::to_string(h)];
+        ++sizes[std::string(colour ? "bc7 " : normal ? "bc7 normal " : "bc4 ") + std::to_string(w) + "x" +
+                std::to_string(h)];
     }
     std::printf("switchpack: %d made, %d up to date, %d failed - %.1f MB in %s\n", made, kept, failed,
                 static_cast<double>(bytes) / 1e6, dst.c_str());
@@ -773,8 +778,8 @@ int main(int argc, char** argv) {
     if (mode == "grey" && argc == 4) return grey(argv[2], argv[3]);
     if (mode == "cube" && argc == 3) return cube(argv[2]);
     if (mode == "packarchive" && argc == 4) return packarchive(argv[2], argv[3]);
-    if (mode == "switchpack" && argc == 6)
-        return switchpack(argv[2], argv[3], std::atoi(argv[4]), std::atoi(argv[5]));
+    if (mode == "switchpack" && (argc == 6 || argc == 7))
+        return switchpack(argv[2], argv[3], std::atoi(argv[4]), std::atoi(argv[5]), argc == 7 ? std::atoi(argv[6]) : 0);
     if (mode == "pngpar" && argc == 4 && std::atoi(argv[3]) > 0) return pngpar(argv[2], std::atoi(argv[3]));
     if (mode == "water" && argc >= 3) return water(argc, argv);
     if (mode == "probe" && argc >= 3) return probe(argc, argv);
