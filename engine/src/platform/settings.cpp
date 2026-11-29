@@ -261,13 +261,6 @@ Settings resolveSettings(const OptionsFile& ini,
             }
         }
 
-        takeInt(kRemaster, "dynamicupscale", s.dynamicUpscale, s.dynamicUpscaleSource);
-        if (s.dynamicUpscale < 0 || s.dynamicUpscale > 1) {
-            std::fprintf(stderr, "settings: [Remaster] dynamicupscale = %d is not 0|1 - ignored\n", s.dynamicUpscale);
-            s.dynamicUpscale = 0;
-            s.dynamicUpscaleSource = Settings::Source::Default;
-        }
-
         // ---- [Restored], what the original planned and never shipped ------
         takeInt(kRestored, "weather", s.restoredWeather, s.restoredWeatherSource);
         if (s.restoredWeather < 0 || s.restoredWeather > 1) {

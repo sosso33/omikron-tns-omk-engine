@@ -159,7 +159,6 @@ struct PlayOptions {
     float rain3dFlag = -1.0f;     // --rain3d S, [Remaster] rain3d; < 0 = the settings'
     float mistFlag = -1.0f;       // --mist S, [Remaster] mist; < 0 = the settings'
     float upscaleFlag = -1.0f;    // --upscale F, [Remaster] upscale; < 0 = the settings'
-    int dynamicUpscaleFlag = -1;  // --dynamic-upscale 0|1, [Remaster] dynamicupscale; -1 = the settings'
     float preloadFlag = -1.0f;    // --preload M, [Remaster] preload; < 0 = the settings'
     float bodyLightFlag = -1.0f;  // --body-light S, [Remaster] bodylight; < 0 = the settings'
     float fxLightFlag = -1.0f;    // --fx-light S, [Remaster] fxlight; < 0 = the settings'

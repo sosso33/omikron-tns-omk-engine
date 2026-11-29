@@ -88,17 +88,15 @@ void PlayState::OMK_GPU_FN(gpuOpenWindow)() {
         upscale = 1.0f;
     }
     remasterConfigure(*r);   // the remaster's (`backends/remaster/`): the upscale, before `init`, as Vulkan's and GLES's
-    // THE DYNAMIC UPSCALE (`todo/deko3d.md`): the factor above the MOST a
-    // frame is brought up; each frame's chosen so the GPU's time stays near
+    // THE UPSCALE IS DYNAMIC on deko3d (`todo/deko3d.md`, the reader's
+    // choice of 2026-11-29: "the upscale option becomes a dynamic upscale
+    // with the most the resolution is reduced"), however it was set - the
+    // flag, the key, the menu, the preset: the factor above the MOST a frame
+    // is brought up, each frame's chosen so the GPU's time stays near
     // `kDynUpscaleBudget` of the frame's period - native where that fits.
-    // Its flag, its key, else on where the preset's upscale was taken for
-    // per-pixel lighting (the Switch's tier above)
+    // (`OMK_UPSCALE_FIXED=1`, an INSTRUMENT: the factor held, to compare)
     {
-        const bool presetForLights = upscale > 1.0f && upscaleFlag < 0.0f &&
-                                     settings.upscaleSource != omk::Settings::Source::Ini && lighting > 0;
-        const bool dyn = dynamicUpscaleFlag >= 0 ? dynamicUpscaleFlag != 0
-                       : settings.dynamicUpscaleSource == omk::Settings::Source::Ini ? settings.dynamicUpscale != 0
-                       : presetForLights;
+        const bool dyn = !omk::envFlag("OMK_UPSCALE_FIXED");
         constexpr float kDynUpscaleBudget = 0.85f;   // the GPU's share of a frame's period: the CPU's work and the swap beside it
         const int fps = frameRate > 0 ? frameRate : 30;
         // (`OMK_DYN_TARGET=MS`, an INSTRUMENT: the target itself - to watch the
@@ -108,7 +106,7 @@ void PlayState::OMK_GPU_FN(gpuOpenWindow)() {
                                         : kDynUpscaleBudget * 1000.0f / static_cast<float>(fps);
         if (dyn && upscale > 1.0f && r->setUpscaleDynamic(target))
             std::printf("deko3d: the upscale DYNAMIC - each frame's from x1 to x%.2f, the GPU's time held near %.1f ms "
-                        "(%.0f%% of %d fps); [Remaster] dynamicupscale or --dynamic-upscale 0 fixes it\n",
+                        "(%.0f%% of %d fps) - the upscale option is its most\n",
                         static_cast<double>(upscale), static_cast<double>(target),
                         static_cast<double>(kDynUpscaleBudget) * 100.0, fps);
     }

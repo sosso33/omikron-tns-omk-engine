@@ -458,6 +458,22 @@ private:
     static constexpr int kDynHold = 15;
     static constexpr int kDynNativeCool = 300;    // 10 s at 30 fps
     int dynNativeBlock_ = 0;
+    // ...and the other way: where upscaling costs MORE than native (EASU's
+    // ~6 ms over a light frame - per-vertex Qalisar 20.3 ms at x1.5 against
+    // 14.7 native on the console), native's own time remembered and an
+    // upscaled frame no cheaper sent back to native, held there as long
+    double dynNativeMs_ = -1.0;
+    int dynUpBlock_ = 0;
+    // ...its hold DOUBLED at each try that failed again (each try is a few
+    // blurred frames), back to `kDynNativeCool` once an upscale pays
+    static constexpr int kDynUpCoolMax = 9000;    // 5 minutes at 30 fps
+    int dynUpCool_ = kDynNativeCool;
+    // ...a change restarts the average after `kDynSkip` frames: the time read
+    // is a frame or two old, and a mean carried over judged x1.10 by
+    // native's frames (the console, 2026-11-29: Qalisar sent back to native)
+    static constexpr int kDynSkip = 3;
+    int dynSkip_ = 0;
+    double dynCheckUpMs_ = -1.0;   // the guard's check under way: the upscaled time native is measured against
     static constexpr double kDynSmooth = 0.15;    // the time's moving average, a frame's weight
     void dynamicStep();
     DkShader shEasu_{}, shEasuFetch_{};   // AMD's EASU gathered, and with its texels fetched
@@ -1030,6 +1046,11 @@ bool DekoRenderer::makeTargets(int w, int h) {
         std::printf("deko3d: the upscale x%.2f - the scene drawn at %dx%d, EASU and RCAS to %dx%d\n",
                     static_cast<double>(up_), rs(w), rs(h), w, h);
     }
+    // THE DYNAMIC UPSCALE starts NATIVE (the targets made for the most, just
+    // above): native's time is then known first, the guard against an
+    // upscale that costs more than it saves has it, and a frame that fits
+    // natively is never brought up
+    if (dynTarget_ > 0.0f) up_ = 1.0f;
     const DkImage* swapPtrs[kSwapImages];
     for (int i = 0; i < kSwapImages; ++i) {
         if (!makeImage(swapImg_[i], swapMem_[i], DkImageFormat_RGBA8_Unorm, w, h,
@@ -1398,13 +1419,43 @@ void DekoRenderer::dynamicStep() {
     if (dynTarget_ <= 0.0f) return;
     ++dynFrames_;
     dynUpSum_ += up_;
-    if (gpuMs_ > 0.0) dynAvg_ = dynAvg_ < 0.0 ? gpuMs_ : dynAvg_ + kDynSmooth * (gpuMs_ - dynAvg_);
+    if (dynSkip_ > 0) --dynSkip_;
+    else if (gpuMs_ > 0.0) dynAvg_ = dynAvg_ < 0.0 ? gpuMs_ : dynAvg_ + kDynSmooth * (gpuMs_ - dynAvg_);
     if (dynNativeBlock_ > 0) --dynNativeBlock_;
+    if (dynUpBlock_ > 0) --dynUpBlock_;
     if (dynAvg_ > 0.0 && --dynHold_ <= 0) {
         float next = up_;
-        if (dynAvg_ > dynTarget_) {
-            if (up_ <= 1.0f) dynNativeBlock_ = kDynNativeCool;   // native did not fit: off it a while
-            next = up_ <= 1.0f ? 1.0f + 2.0f * kDynStep : up_ + kDynStep;
+        if (up_ > 1.0f && dynNativeMs_ > 0.0 && dynAvg_ < dynNativeMs_) dynUpCool_ = kDynNativeCool;   // the upscale pays
+        if (up_ <= 1.0f && dynCheckUpMs_ > 0.0) {
+            // THE GUARD's CHECK: native measured again, beside the upscaled
+            // time that looked no cheaper - native's reference can be a
+            // load's few ms (the first frames: Qalisar's x1.5 sent back,
+            // 2026-11-29), so it is not trusted alone
+            if (dynAvg_ > dynCheckUpMs_) {
+                dynNativeMs_ = dynAvg_;   // the reference was wrong: upscaling pays, back to the most
+                dynNativeBlock_ = kDynNativeCool;
+                next = upMax_;
+            } else {
+                dynUpBlock_ = dynUpCool_;   // native IS the cheaper: held there, the hold doubled next time
+                dynUpCool_ = std::min(dynUpCool_ * 2, kDynUpCoolMax);
+            }
+            dynCheckUpMs_ = -1.0;
+        } else if (dynAvg_ > dynTarget_) {
+            if (up_ <= 1.0f && dynUpBlock_ > 0) {
+                next = 1.0f;   // upscaling bought nothing here a moment ago: native, over the target or not
+            } else if (up_ > 1.0f && dynNativeMs_ > 0.0 && dynAvg_ >= dynNativeMs_) {
+                next = 1.0f;   // upscaled and no cheaper than native's reference: native, to CHECK it
+                dynCheckUpMs_ = dynAvg_;
+                dynNativeBlock_ = 0;
+            } else {
+                // native did not fit: straight to the MOST (a step of x1.10
+                // saves ~17% of the pixels - about EASU's own cost, so it
+                // cannot tell whether upscaling helps), off native a while;
+                // the steps down from there find the frame's factor. Native's
+                // time, for the guard, is the one that sent it up
+                if (up_ <= 1.0f) { dynNativeBlock_ = kDynNativeCool; dynNativeMs_ = dynAvg_; }
+                next = up_ <= 1.0f ? upMax_ : up_ + kDynStep;
+            }
         } else if (dynAvg_ < dynTarget_ * kDynLow && up_ > 1.0f) {
             next = up_ - kDynStep;
             if (next < 1.0f + 2.0f * kDynStep - 0.001f)   // below x1.10 there is native alone (EASU off)
@@ -1415,6 +1466,8 @@ void DekoRenderer::dynamicStep() {
             up_ = next;
             ++dynChanges_;
             dynHold_ = kDynHold;
+            dynAvg_ = -1.0;        // the new factor's own frames alone
+            dynSkip_ = kDynSkip;
         }
     }
     if (dynFrames_ % 120 == 0) {

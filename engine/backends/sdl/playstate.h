@@ -125,7 +125,6 @@ struct PlayState {
     float & rain3dFlag = opt.rain3dFlag;
     float & mistFlag = opt.mistFlag;
     float & upscaleFlag = opt.upscaleFlag;
-    int & dynamicUpscaleFlag = opt.dynamicUpscaleFlag;
     float & preloadFlag = opt.preloadFlag;
     float & bodyLightFlag = opt.bodyLightFlag;
     float & fxLightFlag = opt.fxLightFlag;

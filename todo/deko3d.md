@@ -560,8 +560,8 @@ backend's own to follow (D3).
     the reflection image too, so `scene.frag` places its quarters by the
     DRAWN size, `lg.streakN.zw` (0 on Vulkan: the image's own, as before).
     Target `kDynUpscaleBudget` 0.85 of the frame's period (28.3 ms at 30);
-    `[Remaster] dynamicupscale` / `--dynamic-upscale 0|1`, on by default
-    where the tier takes the preset's upscale for per-pixel lighting;
+    first behind `[Remaster] dynamicupscale` / `--dynamic-upscale` (`e66ec92`;
+    REPLACED below: every upscale on deko3d is dynamic);
     `OMK_DYN_TARGET=MS` an instrument. A log line every 120 frames, event
     `deko.upscale`. On the console (`--enhance-all --upscale 1.5`):
     * Qalisar's neon stand, dynamic: held x1.5 (28.6-29.7 ms over 28.3 -
@@ -573,6 +573,26 @@ backend's own to follow (D3).
       then native (the 9th, 29 ms) once the last step was the native one;
       `=33` at Qalisar: x1.45, 30 ms, held. The pictures at x1.45 and x1.10:
       the pool, the reflections, sharper.
+    * **EVERY UPSCALE DYNAMIC** (the reader, 2026-11-29: "active
+      l'upscale dynamique dès que l'upscale est activé, peu importe par
+      quel moyen"): the key and flag are gone; `playgpu_deko.cpp` makes any
+      upscale above 1 dynamic, `OMK_UPSCALE_FIXED=1` the instrument that
+      holds it. Since an upscale set by hand now reaches frames where it
+      does not pay (per-vertex Qalisar: 20.3 ms at x1.5 against 14.7
+      native, EASU's cost), the regulator was reworked on four console
+      rounds: it STARTS NATIVE; native over the target JUMPS to the most
+      (a step to x1.10 saves ~17% of the pixels, about EASU's cost - it
+      read as "no gain" and sent Qalisar back); every change restarts the
+      mean after 3 skipped frames (the time read is 1-2 frames old); and
+      the GUARD - an upscaled frame no cheaper than native's reference -
+      goes native to CHECK it (the reference could be the arrival's light
+      frames: Qalisar sent back for 300 frames twice), back to the most at
+      once if native is slower, else native held 300 frames, doubled at
+      each failed try up to 9000. On the console with the reader's
+      `omk.ini` (upscale 1.5, 60 fps): per-vertex Qalisar tries x1.5 once
+      (20.5 ms) and holds native (14.9); per-pixel Qalisar x1.5 within 120
+      frames (28.8-29.7 ms); at 30 fps x1.5 with one ~18-frame check;
+      Anekbah x1.5 inside the band (25 ms).
     * Open: docked (768 MHz) not measured; the factor's change shows as a
       step in sharpness, not judged in play yet.
 * **D5 - the default**: when deko3d is ahead of GLES on every bench row and

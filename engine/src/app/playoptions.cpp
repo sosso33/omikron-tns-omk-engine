@@ -344,11 +344,8 @@ int PlayOptions::parse(int argc, char** argv) {
 "                   each way (1..3; 1.5 FSR's quality, 2 its performance) and\n"
 "                   bring it up with AMD FSR 1 - the 4K frame rate; Vulkan\n"
 "                   and GLES, in --ssaa's place; [Remaster] upscale=F\n"
-"  --dynamic-upscale 0|1  REMASTER, deko3d only: --upscale's F the MOST a\n"
-"                   frame is brought up, each frame's chosen from the GPU's\n"
-"                   time - native where it fits; on by default where the\n"
-"                   Switch's all = max takes per-pixel lighting under deko3d;\n"
-"                   [Remaster] dynamicupscale=0|1\n"
+"                   - on deko3d (the Switch) F is the MOST: each frame's\n"
+"                   factor chosen from the GPU's time, native where it fits\n"
 "  --floors S       REMASTER, off by default: the floors the grades' floors.txt\n"
 "                   lists reflect the scene, strength S (0..1) times theirs;\n"
 "                   Vulkan and GLES only; [Remaster] floors=S\n"
@@ -716,13 +713,6 @@ int PlayOptions::parse(int argc, char** argv) {
             bodyLightFlag = static_cast<float>(std::atof(argv[++i]));
             if (bodyLightFlag < 0.0f || bodyLightFlag > 1.0f) {
                 std::fprintf(stderr, "--body-light %s: not 0..1\n", argv[i]);
-                return 2;
-            }
-        }
-        else if (a == "--dynamic-upscale" && i + 1 < argc) {
-            dynamicUpscaleFlag = std::atoi(argv[++i]);
-            if (dynamicUpscaleFlag < 0 || dynamicUpscaleFlag > 1) {
-                std::fprintf(stderr, "--dynamic-upscale %s: not 0|1\n", argv[i]);
                 return 2;
             }
         }

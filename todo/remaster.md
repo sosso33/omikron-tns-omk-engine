@@ -2908,11 +2908,12 @@ and, since 2026-10-22, GLES (below). AMD **FSR 1**, vendored verbatim (MIT,
 MoltenVK.
 
 **DYNAMIC on deko3d** (2026-11-29, `todo/deko3d.md` "the dynamic upscale"):
-`--dynamic-upscale 0|1` / `[Remaster] dynamicupscale = 0|1` makes `F` the
-most a frame is brought up, each frame's chosen from the GPU's time (target
-0.85 of the frame's period); on by default where the Switch's `all` takes
-per-pixel lighting under deko3d. Vulkan and GLES do not take it
-(`Renderer::setUpscaleDynamic` false).
+the upscale, however it is set (flag, key, OMK's menu, the preset), is the
+MOST a frame is brought up - each frame's chosen from the GPU's time
+(target 0.85 of the frame's period), native where it fits (the reader,
+2026-11-29: "the upscale option becomes a dynamic upscale with the most the
+resolution is reduced"). `OMK_UPSCALE_FIXED=1` holds it, an instrument.
+Vulkan and GLES keep it fixed (`Renderer::setUpscaleDynamic` false).
 
 * The frame is drawn `F` times smaller each way - every render size through
   one rule, `rs()` (the target, the viewport, the AO's view, both light

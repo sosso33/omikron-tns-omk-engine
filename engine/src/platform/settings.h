@@ -264,15 +264,10 @@ struct Settings {
     float  mist = 0.0f;
     Source mistSource = Source::Default;
     // `upscale = F`: THE UPSCALE, the frame drawn F times smaller each way and
-    // brought up by AMD FSR 1 (`Renderer::setUpscale`), 1..3. 1 = off.
+    // brought up by AMD FSR 1 (`Renderer::setUpscale`), 1..3. 1 = off. On
+    // deko3d the MOST: the frame's own is dynamic (`setUpscaleDynamic`).
     float  upscale = 1.0f;
     Source upscaleSource = Source::Default;
-    // `dynamicupscale = 0|1`: THE UPSCALE MADE DYNAMIC - `upscale` the most a
-    // frame is brought up, each frame's chosen from the GPU's time
-    // (`Renderer::setUpscaleDynamic`, deko3d only). Unset: on where the
-    // Switch's tier takes the preset's upscale for per-pixel lighting
-    int    dynamicUpscale = 0;
-    Source dynamicUpscaleSource = Source::Default;
     // `preload = M`: THE PRELOAD RADIUS - the sets behind every door within M
     // metres (two hops: an airlock and what is beyond it) prepared on a thread
     // and their textures put on the GPU ahead, released past M + 10. 0 off.
