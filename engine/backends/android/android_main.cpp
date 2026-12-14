@@ -13,6 +13,9 @@
 //     tables/          the tables lifted out of the exe, pushed
 //     saves/GAMES      where saves go (never into the data tree - CLAUDE.md §1)
 //     omk.ini          the config, read when present; OMK's menu writes it
+//     remaster/        THE REMASTER, when pushed: `pack/` (its ASTC KTX2s),
+//                      `ui/`, `films/`, `fonts/`, `grades/` - taken as
+//                      `--remaster` (`todo/handoff-quest-port.md` 3)
 //     args.txt         EXTRA arguments, one per line, AFTER the defaults (the
 //                      viewer keeps the last `--res`, and the last of each
 //                      enhancement flag), '#' starts a comment
@@ -176,6 +179,15 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
                 // pixel is the text or the key.
                 "--aa", "4", "--filter", "trilinear", "--anisotropy", "16",
                 "--text-scaling", "fit"};
+    // THE REMASTER (`todo/remaster.md`), its folder taken when it was pushed;
+    // without it the game is the original's. The Remaster page's Mode row
+    // (or the pad's BACK) switches it on the running game and `[Remaster]
+    // mode` in omk.ini keeps the choice; args.txt's `--remaster` wins (the last)
+    struct stat rs{};
+    if (stat((home + "/remaster").c_str(), &rs) == 0 && S_ISDIR(rs.st_mode)) {
+        run.args.push_back("--remaster");
+        run.args.push_back(home + "/remaster");
+    }
     const std::string ini = home + "/omk.ini";
     // always named: read when it is there, and where OMK's options menu writes
     run.args.push_back("--config");

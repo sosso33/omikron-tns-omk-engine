@@ -1175,12 +1175,20 @@ public:
     // `ew x eh` - where the eye's pass drew - over the whole window target
     // `shade` < 1 darkens it (the world behind an open screen, §5 step 6b),
     // through the blend - the picture times a constant - so no program changes
+    // UPSCALED (the remaster's `upscale`, `fsrPass`), the eye drawn smaller
+    // is brought up by FSR first, `presentWorld`'s way: the eye's rows, from
+    // the target's top-left as it drew them
     bool presentEye(int ew, int eh, int winW, int winH, float shade = 1.0f) {
         notePresent();
-        if (ew <= 0 || eh <= 0 || ew > w_ || eh > h_ || ss_ > 1 || upscale_ > 1.0f) return false;
+        if (ew <= 0 || eh <= 0 || ew > w_ || eh > h_ || ss_ > 1) return false;
         const float dst[4] = {-1.0f, -1.0f, 2.0f, 2.0f};
         shade_ = shade;
-        drawPresent(colour_, ew, eh, w_, h_, true, true, dst, winW, winH);
+        if (upscale_ > 1.0f) {
+            fsrPass(eh);
+            drawPresent(rcasTex_, ew, eh, w_, h_, true, true, dst, winW, winH);
+        } else {
+            drawPresent(colour_, ew, eh, w_, h_, true, true, dst, winW, winH);
+        }
         shade_ = 1.0f;
         return true;
     }

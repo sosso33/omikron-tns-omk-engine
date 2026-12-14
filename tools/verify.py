@@ -32951,6 +32951,103 @@ def c_engine_meca_hud():
         "follow 434 x health / 100, and the health drops"
 
 
+def c_engine_vr_remaster():
+    r"""A HEADSET'S EYES DRAW THE REMASTER'S WATER AND REFLECTING FLOORS
+    (the reader's "adapte le mode remaster sur quest", 2026-12-14). The eyes
+    (`vrWorldDraw`, backends/vr) went through `drawWithMirror` alone - the set's
+    own mirror - so on the Quest the water and the floors never reflected,
+    whatever `[Remaster]` asked; the post pass (bloom, grade), the pack, the
+    mist and the lights were already per eye (each eye is a whole pass).
+    They now call `remasterDrawReflected` per eye: the first chooses the
+    levels and steps the wetness and the second level's fade, the second
+    (`otherEye`) draws THE SAME levels through its own view and steps nothing.
+    And `presentEye` brings an upscaled eye up through FSR as `presentWorld`
+    does (it refused it: a black eye under `upscale > 1`) - the headset's
+    present, no desktop path reaches it, so a source fact.
+
+    GLES (the Quest's renderer), `--vr-sim` at 1280x480 (two 640x480 eyes),
+    each pair a picture with the feature off and on, counted PER EYE:
+      1. the canal (AREA 1, `engine: water reflection`'s stand), `--water` 0
+         against 0.6: both eyes change, the water REFLECTS (its event);
+      2. AREA 101's polished floor (`engine: floors`' stand, its list),
+         `--floors` 0 against 1: both eyes change, within 2x of each other -
+         the second eye draws the first's level;
+      3. the source: the eye's call, the second eye's early return before
+         any step, `presentEye`'s FSR.
+    Measured 2026-12-14 (M3): the canal 46070 / 45944 pixels, the floor
+    66694 / 67275.
+
+    SHOWN TO FAIL, 2026-12-14: the eye's call put back to `drawWithMirror`
+    alone - parts 1 and 2 move no pixel in either eye; the second eye handed
+    no level (`floorPlane` left empty) - part 2's right eye 0.
+    """
+    import subprocess, tempfile, shutil
+    eng = os.path.join(ROOT, "engine")
+    vd = open(os.path.join(eng, "backends", "vr", "playvr_draw.cpp")).read()
+    rd = open(os.path.join(eng, "backends", "remaster", "playremaster_draw.cpp")).read()
+    gl = open(os.path.join(eng, "backends", "gles", "glesrender.cpp")).read()
+    pe = gl[gl.index("bool presentEye("):]
+    pe = pe[:pe.index("\n    }\n")]
+    src = ("if (!remasterDrawReflected(world, draws, ev, e == 1))" in vd,
+           "if (otherEye) return watered || floored;" in rd and
+           "otherEye ? wetness.value() : wetness.step(" in rd,
+           "fsrPass(eh);" in pe and "upscale_ > 1.0f) return false" not in pe)
+    mk = subprocess.run(["make", "-s", "play-gles"], cwd=eng, capture_output=True, text=True)
+    binp = os.path.join(eng, "build", "omk-play-gles")
+    if mk.returncode != 0 or not os.path.exists(binp):
+        return ("build failed",), ("built",), mk.stderr[-300:]
+    pack = omkpaths.pack_path() or ""
+    if not os.path.isdir(pack):
+        return (src, ("skipped",)), ((True,) * 3, ("skipped",)), "no texture pack (omk.conf pack =)"
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import omktexpack
+    tmp = tempfile.mkdtemp()
+    grades = os.path.join(tmp, "grades")
+    os.makedirs(grades)
+    open(os.path.join(grades, "floors.txt"), "w").write(omktexpack.CITY_FLOORS)
+    W, H = 1280, 480
+    try:
+        def frame(name, *extra):
+            out = os.path.join(tmp, name + ".bin")
+            env = dict(os.environ, OMK_EVENTS="1", OMK_NO_GPU_PRESENT="1")
+            r = subprocess.run(["caffeinate", "-d", "-u", "-i", binp, omkpaths.data_root(),
+                                os.path.join(ROOT, "tables"), "--save",
+                                os.path.join(ROOT, "traces", "save-appart.bin"), "--nofmv",
+                                "--saves", tempfile.mkdtemp(dir=tmp), "--res", "%dx%d" % (W, H),
+                                "--frames", "30", "--dump", out, "--filter", "nearest", "--vr-sim"]
+                               + list(extra), capture_output=True, text=True, env=env, timeout=300)
+            px = open(out, "rb").read() if os.path.exists(out) else b""
+            return px, _events(r.stdout)
+        def per_eye(a, b):
+            if len(a) != W * H * 2 or len(b) != W * H * 2:
+                return (-1, -1)
+            n = [0, 0]
+            for y in range(H):
+                row = y * W * 2
+                for e in (0, 1):
+                    lo = row + e * W
+                    ra, rb = a[lo:lo + W], b[lo:lo + W]
+                    if ra != rb:
+                        n[e] += sum(1 for i in range(0, W, 2) if ra[i:i + 2] != rb[i:i + 2])
+            return tuple(n)
+        canal = ["--area", "1", "--stand", "10524,-40,10284,180"]
+        off, _ = frame("w0", *canal, "--water", "0")
+        on, ev = frame("w1", *canal, "--water", "0.6")
+        wn = per_eye(off, on)
+        live = any(f.get("live") == "1" for n, f in ev if n == "remaster.water")
+        floor = ["--area", "101", "--stand", "15300,0,-10050,270", "--remaster", pack, "--grade", grades,
+                 "--enhance-all", "--reflections", "1"]
+        f0, _ = frame("f0", *floor, "--floors", "0")
+        f1, _ = frame("f1", *floor, "--floors", "1")
+        fn = per_eye(f0, f1)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    water = (wn[0] > 5000 and wn[1] > 5000, live)
+    floors = (fn[0] > 5000 and fn[1] > 5000, max(fn) <= 2 * max(1, min(fn)))
+    return (src, water, floors), ((True,) * 3, (True, True), (True, True)), \
+        "per eye: the canal's water %s, AREA 101's floor %s pixels changed" % (wn, fn)
+
+
 def c_engine_vr_strafe():
     r"""IN A HEADSET'S SHOOT MODE THE STICK'S SIDEWAYS PUSH STRAFES
     (`vrShootAim`, backends/vr; the reader, 2026-10-07: "the stick should also
@@ -56454,6 +56551,7 @@ SLOW = [
     ("engine: pool past 64", c_engine_pool_past_64, "todo/handoff-quest-port.md; o3de/renderer.h"),
     ("engine: crowd indoors", c_engine_crowd_indoors, "docs/STREET_LIFE.md; todo/handoff-quest-port.md"),
     ("engine: vr strafe", c_engine_vr_strafe, "todo/handoff-quest-port.md; backends/vr/playvr_camera.cpp"),
+    ("engine: vr remaster", c_engine_vr_remaster, "todo/handoff-quest-port.md; backends/vr/playvr_draw.cpp"),
     ("engine: profiler control", c_engine_profiler_control, "todo/debug-tools.md step 3"),
     ("engine: profiler gpu", c_engine_profiler_gpu, "todo/debug-tools.md step 5"),
     ("engine: profiler windows", c_engine_profiler_windows, "todo/debug-tools.md step 8"),

@@ -7,7 +7,8 @@
 //
 // Each eye is a whole pass through the SAME draw list - culled once, by the
 // camera `playvr_camera.cpp` left in `view` - and through `drawWithMirror`,
-// so a mirror reflects for each eye from that eye.
+// so a mirror reflects for each eye from that eye - or, under the remaster,
+// the water and the floors.
 #if OMK_VR
 
 #include "../sdl/playframe.h"
@@ -38,7 +39,12 @@ bool PlayState::vrWorldDraw(const omk::View& drawn, const omk::MirrorPlane& plan
         ev.vx = ev.vy = 0;
         ev.vw = vr.eyeW;
         ev.vh = vr.eyeH;
-        omk::drawWithMirror(world, draws, ev, plane);
+        // THE REMASTER's water and reflecting floors for each eye, as the flat
+        // frame draws them (`remasterDrawReflected`, `backends/remaster/`;
+        // false without OMK_REMASTER) - the second eye through the first's
+        // levels - otherwise the set's own mirror
+        if (!remasterDrawReflected(world, draws, ev, e == 1))
+            omk::drawWithMirror(world, draws, ev, plane);
 #if OMK_OPENXR
         // THE HEADSET: the eye's picture presented straight into its
         // swapchain image, no readback; the frame then submits the eyes

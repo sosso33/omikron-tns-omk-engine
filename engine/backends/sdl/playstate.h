@@ -1001,7 +1001,10 @@ struct PlayState {
     float remasterGust(double ms, float along, float shower) const;   // the gusts' lean (`playremaster_rain.cpp`)
     void remasterSnowCover(std::vector<omk::Draw>& list);      // the snow lying (`o3de/wetfloor.h` coverRuns)
     void remasterWetBodies(std::vector<omk::Draw>& list);      // the bodies wet in the rain (`o3de/wetfloor.h`)
-    bool remasterDrawReflected(omk::Renderer& world, std::span<const omk::Draw> list, const omk::View& drawn);
+    // (`second`: a headset's second eye - the first eye's levels drawn again
+    // through its own view, nothing stepped or told twice in one frame)
+    bool remasterDrawReflected(omk::Renderer& world, std::span<const omk::Draw> list, const omk::View& drawn,
+                               bool second = false);
     bool fxTiled{};   // this frame's emitters' lights go to `View::points` (`remasterViewLights`)
     // the pinned list: every prepared preload's textures
     void preloadPin();

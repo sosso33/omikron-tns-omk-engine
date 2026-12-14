@@ -3258,3 +3258,41 @@ Qalisar 216, Anekbah 494, Kay'l's flat 21 the same either way.
 guard mutated away: shown to fail). A real glow the light maps miss in an
 uncurated set (the lava's orange) is the list's to name now.
 
+
+## The remaster on the Quest (OpenGL ES, the eyes): as built (2026-12-14)
+
+The reader's "adapte le mode remaster sur quest (donc sur le rendu opengl
+es)". The APK already compiled the remaster (`OMK_REMASTER`, Android's CMake;
+the ASTC upload since 2026-10-22), and each eye is a whole `begin..end` pass,
+so the pack, the bloom and grade (`runPost` in `end`), the mist, the lights,
+the AO and the rain were per eye already. Three gaps, closed:
+
+* **The water and the reflecting floors**: the eyes (`vrWorldDraw`,
+  `backends/vr/playvr_draw.cpp`) called `drawWithMirror` alone - no
+  reflection on the headset, whatever `[Remaster]` asked. They now call
+  `remasterDrawReflected` per eye: the first eye chooses the levels and
+  steps the wetness, the second level's query and fade, and tells; the
+  second (`otherEye`) draws THE SAME levels through its own view and steps
+  nothing (a level chosen per eye could differ between the eyes at a
+  threshold, and the wetness would dry twice as fast).
+* **An upscaled eye was black**: `presentEye` refused `upscale > 1` and
+  the eye loop presented nothing; FSR now runs over the eye's rows
+  (`fsrPass(eh)`) and `rcasTex_` is presented, `presentWorld`'s way.
+* **The pack on the headset**: `android_main.cpp` passes `--remaster
+  <files>/remaster` when that folder was pushed (the recipe is
+  `todo/handoff-quest-port.md` 3: the pack in ASTC 6x6, ~1.4 GB).
+* And the Touch's BACK - the original/remaster switch since 2026-10-27 - is
+  the left trigger alone: the stick clicks carried it too, so a thumb
+  pressing in while walking switched the look and re-sent the textures.
+
+`verify.py: engine: vr remaster` (GLES `--vr-sim`, 1280x480, per eye): the
+canal's water off/on 46070 / 45944 pixels, AREA 101's floor 66694 / 67275;
+shown to fail with the eyes back on `drawWithMirror` (0 / 0 both) and with
+the second eye handed no level (66694 / 0).
+
+**Not yet played on the headset**, and two things only the headset can
+answer: the ASTC upload's first run (`uploadAstc`), and the frame time -
+the preset is the desktop's, per-pixel light stays off in the Quest's
+defaults (so no emitters' point lights or relief until `--lighting`), and
+if 72 fps does not hold, a Quest tier in `kRemasterPreset` /
+`kPresetUpscale` (`__ANDROID__`), as the Switch has, measured first.

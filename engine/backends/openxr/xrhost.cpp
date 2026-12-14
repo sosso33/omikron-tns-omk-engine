@@ -673,7 +673,10 @@ void submit() {
 //   left stick: the move stick (and the menus' arrows)   right stick: the look / its slots
 //   left grip LeftShoulder, right grip RightShoulder (side step / run)
 //   right trigger: the shoot group's Action (RightStickSide)
-//   left trigger and either stick click: Back (the sneak / weapon; the UI's close)
+//   left trigger: Back - since 2026-10-27 OMK's ORIGINAL/REMASTER SWITCH
+//     (`pad::switchPressed`; the sneak and `Arme` went to Y, North). Not the
+//     stick clicks any more, which carried it too: a thumb pressing in while
+//     walking switched the whole look and re-sent the world's textures
 //   the left menu button: START (the game's menu, ESCAPE)
 void readControllers(HostInput& out) {
     if (g.exitRequested) out.quit = true;
@@ -739,7 +742,7 @@ void readControllers(HostInput& out) {
     if (value(g.grip, 0) > 0.5f) b |= pad::LeftShoulder;
     if (value(g.grip, 1) > 0.5f) b |= pad::RightShoulder;
     if (value(g.trigger, 1) > 0.5f) b |= pad::RightStickSide;
-    if (value(g.trigger, 0) > 0.5f || boolean(g.thumbClick, 0) || boolean(g.thumbClick, 1)) b |= pad::Back;
+    if (value(g.trigger, 0) > 0.5f) b |= pad::Back;
     if (boolean(g.menu, 0)) b |= pad::Start;
     // the controllers' own buttons, logged the first times they are pressed:
     // which path a press took is a measurement

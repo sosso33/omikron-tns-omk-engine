@@ -250,12 +250,18 @@ void PlayState::remasterLitSet(std::vector<omk::Draw>& list) {
 // is above the shown slot's water; where it does not, the REFLECTING FLOORS
 // (`o3de/floorreflect.h`) through the same pass - one reflection a frame.
 // -> whether either drew the frame (the set's own mirror then does not)
-bool PlayState::remasterDrawReflected(omk::Renderer& world, std::span<const omk::Draw> list, const omk::View& drawn) {
+// A HEADSET draws it per eye (`playvr_draw.cpp`): the first eye chooses the
+// levels and steps the wetness and the second level's fade, as a flat frame
+// does; the second (`otherEye`) draws the SAME levels through its own view -
+// a level chosen per eye could differ between the eyes at a threshold - and
+// steps, queries and tells nothing.
+bool PlayState::remasterDrawReflected(omk::Renderer& world, std::span<const omk::Draw> list, const omk::View& drawn,
+                                      bool otherEye) {
     auto& session = *session_;
     const WorldSlot& shownSlot = worldSlots[static_cast<std::size_t>(session.shownSlot() & 1)];
     const bool watered = waterStrength > 0.0f &&
         omk::drawWithWater(world, list, drawn, &shownSlot.geo, shownSlot.water, waterStrength);
-    if (watered != waterLive) {
+    if (!otherEye && watered != waterLive) {
         waterLive = watered;
         std::printf("frame %ld: the water %s\n", frameNo,
                     watered ? "REFLECTS - the scene through the camera mirrored in its plane"
@@ -268,7 +274,8 @@ bool PlayState::remasterDrawReflected(omk::Renderer& world, std::span<const omk:
     // the same pass - one reflection a frame. And the WET ones
     // (`o3de/wetfloor.h`): in a RAIN area, the floors under the open sky, as
     // wet as the game's own shower is strong and drying after it
-    const float wet = wetStrength > 0.0f ? wetness.step(weatherRain, frameSec * 1000.0) : 0.0f;
+    const float wet = wetStrength <= 0.0f ? 0.0f
+                    : otherEye ? wetness.value() : wetness.step(weatherRain, frameSec * 1000.0);
     const bool rainArea = weatherBitsTold != 0xFFFFu && (weatherBitsTold & 2u) != 0;
     const float wetReflect = rainArea ? wetStrength * wet * omk::kWetReflect : 0.0f;
     const float wetDarken = rainArea ? wetStrength * wet * omk::kWetDarken : 0.0f;
@@ -277,25 +284,6 @@ bool PlayState::remasterDrawReflected(omk::Renderer& world, std::span<const omk:
     // `[Remaster] reflections`: 0 no floor mirrors (the wet film is laid
     // without the pass, `remasterSnowCover`), 1 one level, 2 a second too
     const bool mirrors = reflectLevels >= 0.5f;
-    omk::WaterPlane floorPlane;
-    if (!watered && listOn && mirrors)
-        floorPlane = omk::chooseFloor(shownSlot.floors, drawn.cam.eye);
-    if (!watered && wetOn && mirrors) {
-        // the wet level nearest the height the camera looks at - the street
-        // the player stands in - takes the reflection (its puddles mirror)
-        const omk::WaterPlane wp = omk::chooseFloorNear(shownSlot.wet.planes, drawn.cam.eye, drawn.cam.at[1]);
-        if (wp.found) floorPlane = wp;
-    }
-    // ...and THE SECOND LEVEL (`chooseFloorSecond`, the weather list's 9): of
-    // the wet levels and the listed ones, the one with the most floor ahead
-    omk::SecondPlane second;
-    if (floorPlane.found && reflectLevels >= 1.5f) {
-        if (wetOn) second.plane = omk::chooseFloorSecond(shownSlot.wet.planes, drawn.cam.eye, drawn.cam.at, floorPlane.y);
-        if (listOn) {
-            const omk::WaterPlane lp = omk::chooseFloorSecond(shownSlot.floors, drawn.cam.eye, drawn.cam.at, floorPlane.y);
-            if (lp.found && lp.area > second.plane.area) second.plane = lp;
-        }
-    }
     // with the rain, the pass at 1 and each run its own: the listed floors'
     // strength times `floors`, the wet ones' `wetReflect`
     static std::vector<float> listed;
@@ -309,33 +297,66 @@ bool PlayState::remasterDrawReflected(omk::Renderer& world, std::span<const omk:
             listStrength = &listed;
         }
     }
-    // `OMK_SWAP_LEVELS=1`, an INSTRUMENT: the two levels swapped, so the
-    // frame's own floor reflects from the SECOND quarter - the same picture
-    // as one plane, pixel for pixel, when that pass is right (`verify.py:
-    // engine: floors` part 4)
-    static const bool swapLevels = omk::envFlag("OMK_SWAP_LEVELS");
-    if (swapLevels && second.plane.found) std::swap(floorPlane, second.plane);
-    // ...SEEN, or no pass (the occlusion test, `Renderer::secondLevelSeen`):
-    // the last frame's query round its floors - a level hidden behind a wall
-    // costs no pass, its floors still drawn and queried; one seen again fades
-    // in over `kLevel2FadeSec` (the query is a frame late: no pop). A new
-    // level starts at 0, queried before it is drawn. `OMK_NO_LEVEL_QUERY=1`,
-    // an INSTRUMENT, takes every level as seen (`engine: floor levels` part 6)
-    static const bool noQuery = omk::envFlag("OMK_NO_LEVEL_QUERY");
-    if (second.plane.found) {
-        const int seen = noQuery ? 1 : world.secondLevelSeen();
-        if (second.plane.y != level2Y) level2Fade = 0.0f;
-        else if (seen == 0) level2Fade = 0.0f;
-        else level2Fade = std::min(1.0f, level2Fade + static_cast<float>(frameSec) / kLevel2FadeSec);
-        level2Y = second.plane.y;
-        second.fade = level2Fade;
+    // the first eye's (or the flat frame's) choice, kept for the second eye
+    static omk::WaterPlane keptFloor;
+    static omk::SecondPlane keptSecond;
+    omk::WaterPlane floorPlane;
+    omk::SecondPlane second;
+    if (otherEye) {
+        if (!watered) {
+            floorPlane = keptFloor;
+            second = keptSecond;
+            second.drawn = false;
+        }
     } else {
-        level2Fade = 0.0f;
-        level2Y = 1e30f;
-    }
+        if (!watered && listOn && mirrors)
+            floorPlane = omk::chooseFloor(shownSlot.floors, drawn.cam.eye);
+        if (!watered && wetOn && mirrors) {
+            // the wet level nearest the height the camera looks at - the street
+            // the player stands in - takes the reflection (its puddles mirror)
+            const omk::WaterPlane wp = omk::chooseFloorNear(shownSlot.wet.planes, drawn.cam.eye, drawn.cam.at[1]);
+            if (wp.found) floorPlane = wp;
+        }
+        // ...and THE SECOND LEVEL (`chooseFloorSecond`, the weather list's 9): of
+        // the wet levels and the listed ones, the one with the most floor ahead
+        if (floorPlane.found && reflectLevels >= 1.5f) {
+            if (wetOn) second.plane = omk::chooseFloorSecond(shownSlot.wet.planes, drawn.cam.eye, drawn.cam.at, floorPlane.y);
+            if (listOn) {
+                const omk::WaterPlane lp = omk::chooseFloorSecond(shownSlot.floors, drawn.cam.eye, drawn.cam.at, floorPlane.y);
+                if (lp.found && lp.area > second.plane.area) second.plane = lp;
+            }
+        }
+        // `OMK_SWAP_LEVELS=1`, an INSTRUMENT: the two levels swapped, so the
+        // frame's own floor reflects from the SECOND quarter - the same picture
+        // as one plane, pixel for pixel, when that pass is right (`verify.py:
+        // engine: floors` part 4)
+        static const bool swapLevels = omk::envFlag("OMK_SWAP_LEVELS");
+        if (swapLevels && second.plane.found) std::swap(floorPlane, second.plane);
+        // ...SEEN, or no pass (the occlusion test, `Renderer::secondLevelSeen`):
+        // the last frame's query round its floors - a level hidden behind a wall
+        // costs no pass, its floors still drawn and queried; one seen again fades
+        // in over `kLevel2FadeSec` (the query is a frame late: no pop). A new
+        // level starts at 0, queried before it is drawn. `OMK_NO_LEVEL_QUERY=1`,
+        // an INSTRUMENT, takes every level as seen (`engine: floor levels` part 6)
+        static const bool noQuery = omk::envFlag("OMK_NO_LEVEL_QUERY");
+        if (second.plane.found) {
+            const int seen = noQuery ? 1 : world.secondLevelSeen();
+            if (second.plane.y != level2Y) level2Fade = 0.0f;
+            else if (seen == 0) level2Fade = 0.0f;
+            else level2Fade = std::min(1.0f, level2Fade + static_cast<float>(frameSec) / kLevel2FadeSec);
+            level2Y = second.plane.y;
+            second.fade = level2Fade;
+        } else {
+            level2Fade = 0.0f;
+            level2Y = 1e30f;
+        }
+        keptFloor = floorPlane;
+        keptSecond = second;
+    }   // the first eye's choice
     const bool floored = floorPlane.found &&
         omk::drawWithWater(world, list, drawn, &shownSlot.geo, floorPlane, passStrength, listStrength,
                            wetOn ? &shownSlot.wet.rained : nullptr, wetReflect, wetDarken, &second);
+    if (otherEye) return watered || floored;
     if (wetStrength > 0.0f && (wetOn != wetTold || frameNo % 30 == 0)) {
         if (wetOn != wetTold)
             std::printf("frame %ld: the wet floors %s (wetness %.2f, reflection %.2f)\n", frameNo,

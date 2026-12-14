@@ -64,7 +64,7 @@ void PlayState::remasterPoolRain(std::vector<omk::Texture>&) {}
 bool PlayState::remasterWeatherRoofless() const { return false; }
 void PlayState::remasterSnowCover(std::vector<omk::Draw>&) {}
 void PlayState::remasterWetBodies(std::vector<omk::Draw>&) {}
-bool PlayState::remasterDrawReflected(omk::Renderer&, std::span<const omk::Draw>, const omk::View&) { return false; }
+bool PlayState::remasterDrawReflected(omk::Renderer&, std::span<const omk::Draw>, const omk::View&, bool) { return false; }
 void PlayState::bodyTint(const float[3], float out[3]) const { out[0] = out[1] = out[2] = 1.0f; }
 
 #endif  // !OMK_REMASTER

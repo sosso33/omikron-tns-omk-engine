@@ -57,7 +57,10 @@ keyboard not started), step 7 not started.
   a screen the stick is the menu's (the kind held, no rewrite).
 * **The Touch controllers as the pad** (`xr::readControllers`): A confirm /
   action, B back / jump, X, Y, grips the shoulders, right trigger the shoot
-  group's action, left trigger or a stick click the sneak, left menu START.
+  group's action, left menu START. The left trigger is BACK, since 2026-10-27
+  OMK's ORIGINAL/REMASTER SWITCH (the sneak and `Arme` went to Y); the stick
+  clicks no longer carry it (2026-12-14: a thumb pressing in while walking
+  switched the whole look).
 * **The interface over the eyes** (6a): the flat GPU path's overlay frame
   presented as a premultiplied quad layer; fitted glyph edges blended on the
   overlay planes (they were pink). The panel 1.2 m away, 1.2 m wide.
@@ -76,6 +79,32 @@ keyboard not started), step 7 not started.
 
 **The flat game is unchanged**: with no head pose every frame is
 byte-identical; every VR option is a path BESIDE the original.
+
+**THE REMASTER ON THE QUEST (2026-12-14, the reader's "adapte le mode
+remaster sur quest") - BUILT, NOT YET PLAYED on the headset.** The remaster
+was already compiled into the APK (`OMK_REMASTER`, Android's CMake) and most
+of it was per eye for free - each eye is a whole `begin..end` pass, so the
+pack, bloom and grade (`runPost` in `end`), the mist, the lights, the AO and
+the rain draw in both. What was not:
+* **the water and the reflecting floors**: the eyes called `drawWithMirror`
+  alone. `vrWorldDraw` now calls `remasterDrawReflected` per eye - the first
+  eye chooses the levels and steps the wetness and the second level's fade,
+  the second (`otherEye`) draws THE SAME levels and steps nothing.
+* **an upscaled eye was black**: `presentEye` refused `upscale > 1`; it now
+  runs FSR (`fsrPass(eh)`) and presents `rcasTex_`, `presentWorld`'s way.
+* **the pack on the headset**: `android_main.cpp` passes `--remaster
+  <files>/remaster` when that folder exists (args.txt's own wins, the last).
+* **the switch**: the left trigger (BACK) alone, above; or the Remaster
+  page's Mode row. `[Remaster] mode` in omk.ini keeps the choice.
+`verify.py: engine: vr remaster` (GLES `--vr-sim`, per eye: the canal's
+water 46070 / 45944 pixels, AREA 101's floor 66694 / 67275; shown to fail
+twice). **Open, for the headset**: the ASTC upload's first run ever
+(`uploadAstc`, `gles: the texture pack's ASTC files - N colours read as
+blocks`); the frame time - the preset is the desktop's (`kRemasterPreset`),
+and per-pixel light stays OFF in the Quest's defaults, so the emitters'
+point lights and the relief do not show until `--lighting` is given; if
+72 fps does not hold, a Quest tier in `kRemasterPreset` / `kPresetUpscale`
+as the Switch has (`__ANDROID__`), measured first. Recipe in 3.
 
 ## 2. Where the code is - and the two rules for it
 
@@ -131,6 +160,13 @@ scripts/android-build.sh install            # build + adb install -r
 # once: the data, 1.7 GB, sideloaded (<gamedata> = what tools/omkpaths.py resolves)
 adb push <gamedata> /sdcard/Android/data/org.omk.play/files/gamedata
 adb push tables     /sdcard/Android/data/org.omk.play/files/tables
+# the remaster (optional): its pack in ASTC 6x6 (~1.4 GB; the M3's
+# ~/Documents/omk/omk-pack holds BC7 only - ~15 min), then the folder
+# `remaster/` = pack/ (the .astc.ktx2 alone) + ui/ films/ fonts/ grades/
+(cd engine && make build/tex_encode)
+python3 tools/omktexpack.py compress ~/Documents/omk/omk-pack/pack --codec astc \
+    --astcenc ~/Documents/omk/omk-pack/astcenc/bin/astcenc
+adb push <remaster> /sdcard/Android/data/org.omk.play/files/remaster
 adb logcat -s OMK                           # the game's stdout/stderr
 ```
 
