@@ -2,6 +2,7 @@
 // THE GPU WINDOW, GLES2 - `PlayState::gpu...` for the GLES variant, the
 // Vita's (`todo/play-split.md` S5). Each body is the `#if defined(OMK_GLES)`
 // arm it replaces, moved unchanged.
+#include "platform/events.h"
 #include "playframe.h"
 #include "playgpu_gles.h"
 #include "sdlfront.h"
@@ -377,6 +378,16 @@ void PlayState::OMK_GPU_FN(gpuFinishReport)() {
         omk::glesGeometryStats(glRen, gs);
         std::printf("gles: %ld geometries released over the run, %ld vertex buffers and %ld "
                     "posed buffers held at the end\n", gs[0], gs[1], gs[2]);
+        // the per-pixel lights a fragment walks (todo/optimization.md step 40)
+        long lc[4];
+        omk::glesLightCullStats(glRen, lc);
+        if (lc[3] > 0) {
+            std::printf("gles: per-pixel lighting - %ld lit GL draws; a lit corner walked %.1f lights of the %.1f "
+                        "handed (those reaching its chunk's box)\n", lc[0],
+                        static_cast<double>(lc[1]) / static_cast<double>(lc[3]),
+                        static_cast<double>(lc[2]) / static_cast<double>(lc[3]));
+            omk::event("gles.lightcull", {{"draws", lc[0]}, {"walked", lc[1]}, {"handed", lc[2]}, {"corners", lc[3]}});
+        }
     }
 }
 

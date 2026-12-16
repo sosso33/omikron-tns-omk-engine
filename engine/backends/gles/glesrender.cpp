@@ -1245,6 +1245,24 @@ private:
     bool keepsPreload() const override { return true; }
     int preloadStep(int budget) override;
 #endif
+    struct RunBox { float lo[3], hi[3]; };
+    struct LightChunk { std::size_t end; RunBox box; };          // corners up to `end`, and their box
+    // ...and its SPANS: the chunks joined while one list covers them, each with
+    // its lights (`idx[off .. off + n)`), for the pass lights of `gen`
+    struct LightSpan { std::size_t end; std::uint32_t off, n; };
+    // TWO of them a run: the frame's pass and its reflection's take their
+    // lights from different eyes, and alternate
+    struct LitSpans {
+        std::uint64_t gen = 0, used = 0;
+        std::vector<LightSpan> spans;
+        std::vector<std::uint8_t> idx;
+    };
+    struct RunLights {
+        std::uint64_t rev = ~0ull;   // the geometry's revision the chunks were cut at
+        RunBox box;
+        std::vector<LightChunk> chunks;
+        LitSpans lit[2];
+    };
     struct Vbo {
         GLuint id = 0; std::size_t n = 0; std::uint64_t rev = 0;
         // STREAMED: this frame's corners live in the ring at
@@ -1253,6 +1271,9 @@ private:
         std::size_t base = 0;
         unsigned long streamFrame = 0;
         unsigned long lastWhole = 0;   // the last frame it was sent WHOLE (+1; 0 never)
+        // THE RUNS' BOXES (`lightsOfDraw`): a drawn range's bounds and chunks,
+        // each kept while the corners are those of its `rev`
+        std::unordered_map<std::uint64_t, RunLights> boxes;
     };
     // THE STREAMING RING (todo/optimization.md step 28). A geometry
     // re-sent WHOLE frame after frame - the sky that follows the camera, the
@@ -1440,6 +1461,45 @@ private:
     // ---- the enhancements' state (`setEnhancedLighting`)
     bool wantPixLights_ = false, wantShadowMap_ = false;
     bool pixLights_ = false, shadowMap_ = false;
+    // THE LIGHTS A DRAW WALKS (todo/optimization.md step 40): the pass's
+    // lights as `begin` packed them (`uPL`'s three vec4 each), and for a lit
+    // plain draw the ones whose reach touches its corners' box - the engine's
+    // own test (`sub_493E40`: past the outer radius a light adds nothing),
+    // made once a draw instead of once a fragment a light. The order is the
+    // pass's, so the sum is the same floats.
+    // ...and by CHUNK: a batch runs over the whole set by material, and its
+    // box takes most of the lights - so its corners are cut, in their order,
+    // into chunks no wider than `lightChunkSide_`, each with its own box and
+    // its own lights; neighbours that keep the same lights stay one GL draw.
+    // `OMK_GLES_NO_LIGHT_CULL=1`: every lit draw walks them all, as before;
+    // `OMK_GLES_LIGHT_CHUNK=N`: the chunk's side in game units (0: the batch whole).
+    static constexpr int kLightWords = 12;          // floats a light in `uPL`
+    static constexpr float kLightBoxMargin = 1.0f;  // game units: an interpolated position's rounding
+    static constexpr float kLightChunkSide = 1600.0f;  // game units - measured, step 40
+    float passLights_[View::kMaxGpuLights * kLightWords] = {};
+    int passLightCount_ = 0;
+    bool lightCull_ = true;
+    float lightChunkSide_ = kLightChunkSide;
+    // ...and a list already sent is KEPT for a draw it covers - every light the
+    // draw needs, in the pass's order, and at most `lightSlack_` it does not
+    // (each adds 0): a change of `uPL` is a state call and, on a GL over
+    // Metal, the program's uniforms sent again (the rain's 5000 wet runs:
+    // +1600 calls a frame without it). `OMK_GLES_LIGHT_SLACK=N`.
+    static constexpr int kLightSlack = 6;           // lights - measured, step 40
+    static constexpr std::uint64_t kFnvBasis = 14695981039346656037ull, kFnvPrime = 1099511628211ull;   // FNV-1a, 64-bit
+    int lightSlack_ = kLightSlack;
+    // whether `have` holds every light of `need` and at most the slack more (both ascending)
+    bool lightsCover(const std::vector<std::uint8_t>& have, const std::vector<std::uint8_t>& need) const {
+        if (have.size() < need.size() || have.size() > need.size() + static_cast<std::size_t>(lightSlack_)) return false;
+        return std::includes(have.begin(), have.end(), need.begin(), need.end());
+    }
+    std::vector<std::uint8_t> drawLights_;          // the lights reaching the batch's box
+    std::vector<std::uint8_t> chunkLights_, heldLights_;   // ...a chunk's, and the held range's
+    const LitSpans* litRun_ = nullptr;              // the batch being drawn, when it is lit that way
+    std::uint64_t lightsGen_ = 1;                   // the pass lights' places and reaches, hashed (never 0)
+    std::uint64_t litUse_ = 0;                      // counts the spans' uses: the older of a run's two is replaced
+    long litDraws_ = 0, litWalked_ = 0, litHanded_ = 0;   // over the run: GL draws, lights x corners, handed x corners
+    long litCorners_ = 0;
     // a LIT plain draw's normals, a buffer of their own (GpuVert carries none)
     struct NrmVbo { GLuint id = 0; std::size_t n = 0; std::uint64_t rev = ~std::uint64_t{0}; };
     std::unordered_map<const Geometry*, NrmVbo> nrmVbo_;
@@ -1476,6 +1536,7 @@ private:
         float grey = -1;
         // the posed program's lights
         int lights = -1; float lightBlack = -1, lightBase = -1; std::vector<float> lightVals;
+        std::vector<std::uint8_t> pixLights; bool pixLightsSet = false;   // a lit plain draw's (`lightsOfDraw`)
         float tint[3] = {-1, -1, -1};
         float water = -1; int clip = -1;   // the water variant's
         float wet = -1, rain = -1, rippleClock = -1;   // ...a wet floor's film, its ripples
@@ -1496,6 +1557,9 @@ private:
         UniCache uni[2];                   // [0] prog_, [1] posed_
     } ds_;
     bool stateCache_ = true;
+    void lightsOfDraw(const Draw& d, Vbo& vb);                       // step 40: the batch's chunks and lights
+    void lightsInBox(const RunBox& b, std::span<const std::uint8_t> of, std::vector<std::uint8_t>& out) const;
+    void sendLights(const std::vector<std::uint8_t>& sel, const SceneLoc& L, UniCache& U);
     // whether a draw-state call must be made (`DrawState`): counted either way
     bool stateSet(bool changed) {
         if (changed || !stateCache_) { ++g_glesStateSet; return true; }
@@ -1543,6 +1607,7 @@ public:
     // for `gles_probe`: the same draws with and without the cache, in one
     // context (`engine: gles state cache`)
     void setStateCache(bool on) { stateCache_ = on; forgetState(); }
+    void lightCullStats(long out[4]) const { out[0] = litDraws_; out[1] = litWalked_; out[2] = litHanded_; out[3] = litCorners_; }
     void geometryStats(long out[3]) const {
         out[0] = released_;
         out[1] = static_cast<long>(vbo_.size());
@@ -1942,6 +2007,127 @@ bool GlesRenderer::linkScene() {
     return true;
 }
 
+// THE LIGHTS A LIT PLAIN DRAW WALKS (todo/optimization.md step 40): of the
+// pass's lights, those whose outer radius reaches the box of the corners
+// drawn - `vWorld` is the corner's own position, so no fragment lies outside
+// the box, and a light the box is out of reach of is one the fragment's reach
+// test (`d2 > pa.w * pa.w`) would have passed over.
+// -> `out`: the lights of `of` (indices into the pass's) that reach `b`
+void GlesRenderer::lightsInBox(const RunBox& b, std::span<const std::uint8_t> of, std::vector<std::uint8_t>& out) const {
+    out.clear();
+    for (const std::uint8_t i : of) {
+        const float* l = passLights_ + kLightWords * i;   // (pos, outer radius) first
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float gap = l[k] < b.lo[k] ? b.lo[k] - l[k] : l[k] > b.hi[k] ? l[k] - b.hi[k] : 0.0f;
+            d2 += gap * gap;
+        }
+        const float reach = l[3] + kLightBoxMargin;
+        if (d2 <= reach * reach) out.push_back(i);
+    }
+}
+
+// the batch's chunks (kept while its corners are the same) and the lights
+// that reach its box; `litRun_` set when the draw loop is to go chunk by chunk
+void GlesRenderer::lightsOfDraw(const Draw& d, Vbo& vb) {
+    const auto all = [&](std::vector<std::uint8_t>& out) {
+        out.clear();
+        for (int i = 0; i < passLightCount_; ++i) out.push_back(static_cast<std::uint8_t>(i));
+    };
+    if (!lightCull_ || d.count < 3 || d.start + d.count > d.geo->corners.size()) {
+        all(drawLights_);   // all of them, one draw
+        return;
+    }
+    const std::uint64_t key = (static_cast<std::uint64_t>(d.start) << 32) | static_cast<std::uint64_t>(d.count);
+    RunLights& run = vb.boxes[key];
+    if (run.rev != d.geo->revision) {
+        // cut triangle by triangle, in the corners' order: a chunk closes
+        // before the triangle that would make it wider than the side. IN
+        // PLACE: a body posed on the CPU has new corners every frame, and its
+        // runs keep their vectors' storage
+        RunLights& r = run;
+        r.rev = d.geo->revision;
+        r.chunks.clear();
+        r.lit[0].gen = r.lit[1].gen = 0;
+        RunBox cb{}, whole{};
+        bool open = false, any = false;
+        const auto grow = [](RunBox& b, bool& has, const float lo[3], const float hi[3]) {
+            for (int k = 0; k < 3; ++k) {
+                b.lo[k] = has ? std::min(b.lo[k], lo[k]) : lo[k];
+                b.hi[k] = has ? std::max(b.hi[k], hi[k]) : hi[k];
+            }
+            has = true;
+        };
+        const std::size_t e = d.start + d.count - d.count % 3;
+        for (std::size_t i = d.start; i < e; i += 3) {
+            float lo[3], hi[3];
+            for (int v = 0; v < 3; ++v) {
+                const Corner& c = d.geo->corners[i + static_cast<std::size_t>(v)];
+                const float p[3] = {c.x, c.y, c.z};
+                for (int k = 0; k < 3; ++k) {
+                    lo[k] = v ? std::min(lo[k], p[k]) : p[k];
+                    hi[k] = v ? std::max(hi[k], p[k]) : p[k];
+                }
+            }
+            grow(whole, any, lo, hi);
+            if (open && lightChunkSide_ > 0.0f) {
+                float side = 0.0f;
+                for (int k = 0; k < 3; ++k) side = std::max(side, std::max(cb.hi[k], hi[k]) - std::min(cb.lo[k], lo[k]));
+                if (side > lightChunkSide_) {
+                    r.chunks.push_back({i, cb});
+                    open = false;
+                }
+            }
+            grow(cb, open, lo, hi);
+        }
+        r.chunks.push_back({d.start + d.count, cb});
+        r.box = whole;
+    }
+    LitSpans& r = run.lit[0].gen == lightsGen_ ? run.lit[0]
+                : run.lit[1].gen == lightsGen_ ? run.lit[1]
+                : run.lit[0].used <= run.lit[1].used ? run.lit[0] : run.lit[1];
+    r.used = ++litUse_;
+    if (r.gen != lightsGen_) {
+        // the lights that reach the batch, then chunk by chunk among those: a
+        // span stays open while its list covers the next chunk's (`lightsCover`)
+        r.gen = lightsGen_;
+        r.spans.clear();
+        r.idx.clear();
+        all(heldLights_);
+        lightsInBox(run.box, heldLights_, drawLights_);
+        heldLights_.clear();
+        bool held = false;
+        const auto close = [&](std::size_t end) {
+            r.spans.push_back({end, static_cast<std::uint32_t>(r.idx.size()), static_cast<std::uint32_t>(heldLights_.size())});
+            r.idx.insert(r.idx.end(), heldLights_.begin(), heldLights_.end());
+        };
+        std::size_t from = d.start;
+        for (const LightChunk& ch : run.chunks) {
+            lightsInBox(ch.box, drawLights_, chunkLights_);
+            if (!held || !lightsCover(heldLights_, chunkLights_)) {
+                if (held) close(from);
+                heldLights_.swap(chunkLights_);
+                held = true;
+            }
+            from = ch.end;
+        }
+        if (held) close(from);
+    }
+    litRun_ = &r;
+}
+
+// `uPL` and its count as `sel` names them, unless they are that already
+void GlesRenderer::sendLights(const std::vector<std::uint8_t>& sel, const SceneLoc& L, UniCache& U) {
+    if (!stateSet(!U.pixLightsSet || !lightsCover(U.pixLights, sel))) return;
+    float pl[View::kMaxGpuLights * kLightWords];
+    for (std::size_t i = 0; i < sel.size(); ++i)
+        std::memcpy(pl + kLightWords * i, passLights_ + kLightWords * sel[i], kLightWords * sizeof(float));
+    if (!sel.empty()) glUniform4fv(L.pl, static_cast<GLsizei>(3 * sel.size()), pl);
+    glUniform1f(L.plCount, static_cast<float>(sel.size()));
+    U.pixLights = sel;
+    U.pixLightsSet = true;
+}
+
 // A RELINK: per-pixel lighting and the mapped shadow asked again, on a running
 // renderer. The new set is linked FIRST and kept only if it links - a console
 // whose shader cache lacks it (the Vita without its runtime compiler) keeps
@@ -2134,6 +2320,9 @@ bool GlesRenderer::init(int w, int h) {
     w_ = w; h_ = h;
     // the environment can only turn it OFF - a probe's `setStateCache` holds
     if (omk::envFlag("OMK_GLES_NO_STATE_CACHE")) stateCache_ = false;
+    if (omk::envFlag("OMK_GLES_NO_LIGHT_CULL")) lightCull_ = false;
+    lightChunkSide_ = static_cast<float>(omk::envInt("OMK_GLES_LIGHT_CHUNK", static_cast<long>(kLightChunkSide)));
+    lightSlack_ = static_cast<int>(std::clamp(omk::envInt("OMK_GLES_LIGHT_SLACK", kLightSlack), 0L, 64L));
     fb_ = Surface();   // sized by the first `readback` - a GPU-presented frame never reads it
     if (ready_) {
         // a resize: only the target changes
@@ -3285,6 +3474,20 @@ void GlesRenderer::beginPass(const View& view) {
             for (int k = 0; k < 3; ++k) { o[k] = l.pos[k]; o[4 + k] = l.dir[k]; o[8 + k] = l.colour[k]; }
             o[3] = l.radiusA; o[7] = l.radiusB; o[11] = l.intensity;
         }
+        {
+            // the spans kept on the runs hold while every light is where it was
+            // and reaches as far (its colour and strength are not their concern)
+            std::uint64_t h = kFnvBasis ^ static_cast<std::uint64_t>(nl);
+            for (int i = 0; i < nl; ++i) {
+                unsigned char b[4 * sizeof(float)];
+                std::memcpy(b, pl + kLightWords * i, sizeof b);
+                for (const unsigned char c : b) h = (h ^ c) * kFnvPrime;
+            }
+            lightsGen_ = h ? h : 1;
+        }
+        std::memcpy(passLights_, pl, sizeof pl);
+        passLightCount_ = nl;
+        ds_.uni[0].pixLightsSet = false;   // `uPL` is the whole list again
         const float sp[4] = {shadowLive_ ? shadowStrength_ : 0.0f, 1.0f / kShadowSide, 0.0015f, 0.0f};
         for (const GLuint p : {prog_, posed_}) {
             if (!p) continue;
@@ -3684,6 +3887,9 @@ void GlesRenderer::submit(const Draw& d) {
         }
         const float cs = d.castsShadow ? 1.0f : 0.0f;
         if (set(!uv || U.caster != cs)) { glUniform1f(L.caster, cs); U.caster = cs; }
+        // ...and the lights this draw's fragments walk (a posed body keeps the pass's)
+        litRun_ = nullptr;
+        if (!posed && lit > 0.5f && L.pl >= 0 && L.plCount >= 0) lightsOfDraw(d, vbo_[d.geo]);
     }
 
     // THE FOG's two exclusions - the rule `renderer.cpp` applies for the
@@ -3764,6 +3970,7 @@ void GlesRenderer::submit(const Draw& d) {
     const bool haveCull = d.geo->cornerCull.size() == d.geo->corners.size();
     std::size_t i = d.start;
     const std::size_t e = d.start + d.count;
+    std::size_t litChunk = 0;   // the span the lit draw is at (`litRun_`)
     while (i < e) {
         const std::uint8_t c = haveCull ? d.geo->cornerCull[i] : 0u;
         std::size_t j = i;
@@ -3774,7 +3981,37 @@ void GlesRenderer::submit(const Draw& d) {
             else { glEnable(GL_CULL_FACE); glCullFace(mode == 1 ? GL_BACK : GL_FRONT); }
             ds_.cull = mode;
         }
-        glDrawArrays(GL_TRIANGLES, base + static_cast<GLint>(i), static_cast<GLsizei>(j - i));
+        const bool litDraw = !posed && pixLights_ && d.lit != 0 && L.pl >= 0 && L.plCount >= 0;
+        if (!litDraw) {
+            glDrawArrays(GL_TRIANGLES, base + static_cast<GLint>(i), static_cast<GLsizei>(j - i));
+        } else {
+            // ...and, lit per pixel, chunk by chunk with each one's lights -
+            // a range held open while the next chunk keeps the same ones
+            const auto flush = [&](std::size_t from, std::size_t to) {
+                if (to <= from) return;
+                sendLights(heldLights_, L, U);
+                glDrawArrays(GL_TRIANGLES, base + static_cast<GLint>(from), static_cast<GLsizei>(to - from));
+                ++litDraws_;
+                litCorners_ += static_cast<long>(to - from);
+                litWalked_ += static_cast<long>(U.pixLights.size() * (to - from));
+                litHanded_ += static_cast<long>(static_cast<std::size_t>(passLightCount_) * (to - from));
+            };
+            if (!litRun_) {
+                heldLights_ = drawLights_;
+                flush(i, j);
+            } else {
+                while (litChunk < litRun_->spans.size() && litRun_->spans[litChunk].end <= i) ++litChunk;
+                std::size_t at = i;
+                while (at < j && litChunk < litRun_->spans.size()) {
+                    const LightSpan& sp = litRun_->spans[litChunk];
+                    const std::size_t to = std::min(j, sp.end);
+                    heldLights_.assign(litRun_->idx.begin() + sp.off, litRun_->idx.begin() + sp.off + sp.n);
+                    flush(at, to);
+                    at = to;
+                    if (sp.end <= j) ++litChunk;
+                }
+            }
+        }
         i = j;
     }
     g_glesFrame.drawMs += glesClockMs() - fd0;
@@ -4371,6 +4608,12 @@ bool glesPresentOverlay(Renderer* r, const Surface& s, const unsigned char* mask
 long glesTakeOverlayRows(Renderer* r) { return static_cast<GlesRenderer*>(r)->takeOverlayRows(); }
 // geometries released so far (todo/optimization.md step 26), and the vertex
 // and posed buffers still held
+// the lit plain draws over the run, the lights they walked and the lights the
+// passes handed them (todo/optimization.md step 40)
+void glesLightCullStats(Renderer* r, long out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0;
+    if (auto* g = dynamic_cast<GlesRenderer*>(r)) g->lightCullStats(out);
+}
 void glesGeometryStats(Renderer* r, long out[3]) {
     out[0] = out[1] = out[2] = 0;
     if (auto* g = dynamic_cast<GlesRenderer*>(r)) g->geometryStats(out);

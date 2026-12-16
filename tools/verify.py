@@ -18982,6 +18982,63 @@ def c_engine_gles_state_cache():
         "lit picture; pixels differing cache-on and on a second frame"
 
 
+def c_engine_gles_light_cull():
+    r"""The GLES backend's per-pixel lights by CHUNK draw the SAME picture
+    with fewer lights a fragment (todo/optimization.md step 40).
+
+    Under the remaster's emitters' light every opaque set fragment walked the
+    pass's whole list (up to 64 lights). `lightsOfDraw` cuts a lit batch's
+    corners into chunks 1600 units wide at most and hands each the lights
+    whose outer radius reaches its box - `sub_493E40`'s own reach test, made
+    once a chunk; the order kept, so the sum is the same floats.
+
+    Qalisar's neon stand, per-pixel lighting, no MSAA (an edge pixel's
+    extrapolated position may leave the box), frame 60 with the switch off
+    (`OMK_GLES_NO_LIGHT_CULL=1`) and on: the dumps byte-identical; off, a lit
+    corner walks every light handed; on, under half of them. Measured
+    2026-12-15 on an M3 with the pack: 10.2 of 63.8.
+
+    SHOWN TO FAIL, 2026-12-15: the reach halved (`l[3] * 0.5f`) turns it red
+    with 453916 bytes differing (2.9 lights a corner).
+    """
+    import platform, shutil, subprocess, tempfile
+    if platform.system() != "Darwin":
+        return ("skipped",), ("skipped",), "the GLES viewer's readback path is the Mac's"
+    pack = omkpaths.pack_path()
+    if not pack:
+        return ("skipped",), ("skipped",), "no texture pack (omk.conf `pack`): its emitters' lights are the case"
+    play = _play_built("play-gles")
+    if not play:
+        return ("skipped",), ("skipped",), "no GLES build here (SDL + GL) - the backend is optional"
+    tmp = tempfile.mkdtemp()
+    got = []
+    try:
+        for name, env in (("off", {"OMK_GLES_NO_LIGHT_CULL": "1"}), ("on", {})):
+            f = os.path.join(tmp, name + ".bin")
+            r = subprocess.run(
+                [play, omkpaths.data_root(), os.path.join(ROOT, "tables"), "--save",
+                 os.path.join(ROOT, "traces", "save-appart.bin"), "--area", "101", "--stand",
+                 "15300,0,-10050,270", "--nofmv", "--remaster", pack, "--lighting", "perpixel",
+                 "--frames", "60", "--dump", f],
+                capture_output=True, encoding="latin-1",
+                env=dict(os.environ, OMK_NO_GPU_PRESENT="1", OMK_EVENTS="1", **env))
+            ev = [e for n, e in _events(r.stdout) if n == "gles.lightcull"]
+            got.append((open(f, "rb").read() if os.path.exists(f) else b"", ev[-1] if ev else None))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    (a, ea), (b, eb) = got
+    if not a or not b or ea is None or eb is None:
+        return ("no dump or no gles.lightcull event", len(a), len(b)), ("both",), \
+            "the viewer must draw 60 frames and report its lit draws"
+    diff = sum(1 for x, y in zip(a, b) if x != y) + abs(len(a) - len(b))
+    w0, h0, c0 = (int(ea[k]) for k in ("walked", "handed", "corners"))
+    w1, h1, c1 = (int(eb[k]) for k in ("walked", "handed", "corners"))
+    res = (diff, c0 > 0 and c0 == c1, w0 == h0, h1 == h0, 2 * w1 < h1)
+    return res, (0, True, True, True, True), \
+        "bytes differing; the same lit corners; off walks all; the same handed; on walks under half " \
+        "(%.1f of %.1f a corner)" % (w1 / max(c1, 1), h1 / max(c1, 1))
+
+
 def c_engine_gles_tie_bake():
     r"""THE DEPTH TIE THE ENGINE'S WAY: decided ONCE, drawn one step back
 
@@ -56188,6 +56245,7 @@ CHECKS = [
 
 SLOW = [
     ("engine: hold release", c_engine_hold_release, "todo/fight-mode 13; docs/CUTSCENES.md 2"),
+    ("engine: gles light cull", c_engine_gles_light_cull, "todo/optimization.md 40; backends/gles/glesrender.cpp"),
     ("engine: slider journey qalisar", c_engine_slider_journey_qalisar, "todo/slider"),
     ("engine: slider journey area", c_engine_slider_journey_area, "todo/slider"),
     ("engine: 3DT",        c_engine_3dt,        "engine/README"),

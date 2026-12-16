@@ -68,7 +68,10 @@ constexpr const char* kSwitches[] = {
     "OMK_GL1_PER_CORNER",       // GL1: every draw submitted corner by corner, not in the original's shape (--gl1-per-corner)
     "OMK_GL1_WINDOW",           // =WxH GL1: the window opened at that size instead of the frame's - the scaled present (engine: gl1 window fit)
     "OMK_GLES_LADDER",          // GLES on the Switch: GPU timestamps per pass - shadow, reflection, draws, post, present - said every 60 frames; =2 a glFinish before each, the work done rather than taken (todo/deko3d.md)
+    "OMK_GLES_LIGHT_CHUNK",     // GLES: the side, game units, a lit batch is cut to for its lights (0: whole; todo/optimization.md step 40)
+    "OMK_GLES_LIGHT_SLACK",     // GLES: the lights a sent list may hold beyond a draw's own and be kept (todo/optimization.md step 40)
     "OMK_GLES_NO_HIGHP",        // GLES: the fragment stage taken for one with no highp float - the upscale refused (engine: gles upscale)
+    "OMK_GLES_NO_LIGHT_CULL",   // GLES: every lit draw walks all the pass's lights, not those reaching its box (todo/optimization.md step 40)
     "OMK_GLES_NO_STATE_CACHE",  // GLES: the draw-state cache off (engine: gles state cache)
     "OMK_GLES_WINDUMP",         // =<path> GLES: the window's own picture written on the last frame (engine: gles overlay)
     "OMK_GL_FLUSH",             // =N GLES hands its commands to the GPU (glFlush) every N draws - an instrument

@@ -2584,6 +2584,166 @@ the runs. The main menu ~158% -> ~45%. Byte-identical: the main menu dumped
 at 1600x1200 on the software renderer with the cache and with it disabled,
 nearest and linear, `cmp` equal.
 
+### 40. GLES and the per-pixel lighting - measured; lead A BUILT (2026-12-15, M3)
+
+**Asked:** where the OpenGL renderer and the per-pixel lighting can be made
+faster. First what the measurements say and the leads they rank (nothing
+changed); then lead A as built, at the section's end.
+
+**Method.** `omk-play-gles` of `9c2deb49`, `OMK_HIDDEN_WINDOW=1`, Qalisar's
+neon stand (`--save ../traces/save-appart.bin --area 101 --stand
+15300,0,-10050,270 --nofmv`), `--remaster <pack> --enhance-all`, `--res
+3840x2160` (4x MSAA - the context allows no 8), the built-in sweep (`--bench
+F:240:240`, `OMK_BENCH_STEPS` by name). Load 2-5; one earlier sweep run under
+load 18 from another session gave 23-29 ms rows that did not repeat - thrown
+away. GPU ms is `gpuFrameMs`; "remaster" repeated at 22.9 six times.
+
+| step (GLES, 4K, M3) | work ms (fps) | GPU ms | draws | uploads a frame |
+|---|---|---|---|---|
+| original, enhancements off | 8.3 (120) | 6.0 | 153 | 3, 151 KB |
+| remaster + every enhancement | 30.0 (33) | **22.9** | 1076 | 339, 8.6 MB |
+| ... fxlight off | 16.2 (62) | 9.4 | 1074 | 339, 8.6 MB |
+| ... lighting per vertex | 15.7 (63) | 9.8 | 918 | **3, 423 KB** |
+| ... the pack alone | 15.0 (67) | 9.2 | 418 | 339 |
+| ... floors off | 27.9 (36) | 20.7 | 413 | 339 |
+| ... shadows not mapped | 25.0 (40) | 22.3 | 437 | 85, 2.1 MB |
+| ... ao / bloom / water / anisotropy off | 29.5-30.0 | 22.9 | - | - |
+| rain held, floors fully wet (settled 300) | 47.6 (21) | **39.4** | **5281** | 340 |
+| rain, wet off | 30.6 (33) | 23.6 | 1181 | 340 |
+
+The frame is GPU-bound: a `sample` of the main thread is almost all waiting
+in the swap; omk's own code is `applyPose` and `memmove` (the crowd), then
+crumbs.
+
+**1. The emitters' light is 13.5 of the 22.9 ms, and it is the LOOP.** Under
+`fxlight` every opaque set fragment is lit (mode 3, `remasterLitSet`) and
+walks the frame's whole list - 45 lights at this stand - in
+`pointLightVariant`'s `for (i < 64)`. A scratch build with the bound as an
+instrument (not committed), same stand, GPU ms: bound 0 **9.2**, 8 10.3, 16
+13.9, 64 (today) 22.9 - 0.29 ms a light, linear; mode 3 left unlit 10.3. So
+a fragment that walked only the lights that can reach it would cost ~10-11.
+* **Lead A (first): the lights PER DRAW, as the engine does it.**
+  `sub_493E40` tests each light's reach per object, and the port already
+  does so for bodies (`omk::lightReach`, `Draw::vertexLights`). The same for
+  a lit set draw: its bounds against each light's outer radius, `uPL` /
+  `uPLCount` set per draw (through `UniCache`, compared by value) - the
+  shader unchanged, the order kept, so the sum is the same floats and the
+  frame should be IDENTICAL (the skipped lights added 0). `Draw` carries no
+  bounds today (`first`/`count` over a geometry): cache them per run, or
+  have the frontend's mesh cull hand them over. Not measured: how many
+  lights reach a typical set draw here (Vulkan's clusters hold 3.5 on
+  average, 130884 listed over 64x36x16).
+* **Lead B: Vulkan's tiles (`binLights`) on GLES.** A GL 2.1 context has no
+  `texelFetch` or integer buffers; the lists would go in a NEAREST texture.
+  More work than A and not clearly better: on Vulkan, same stand and size
+  (4x MSAA), work ms - remaster 23.7, `OMK_TILE_CAP=0` (lists empty) 19.9,
+  `OMK_TILE_CAP=4` 22.2, `OMK_NO_TILES=1` (the 60 nearest) 24.0, fxlight off
+  11.2, `--relief 0` 23.7. So there the loop is ~4 ms and ~9 ms is the
+  tiled module with NO light in it - not yet read (deko3d found the same,
+  +15 ms "the module alone", `todo/deko3d.md` "the tiled lights").
+* **A TRAP:** bound 32 cost **58.1 ms** - worse than 64. Apple's GL-on-Metal
+  compiler evidently unrolls a 32-iteration loop into straight-line code and
+  keeps 64 as a loop. Any change to this loop's bound must be measured.
+
+**2. The crowd is posed on the CPU under per-pixel lighting.**
+`playframe_world_crowd.cpp` takes the GPU path only when `lighting == 0`
+("the per-pixel lighting enhancement stays on the CPU path, whose corners it
+needs"), so 167 walkers are skinned (`applyPose`), and their corners AND
+normals re-sent whole every frame: 339 uploads, 8.6 MB, against 3 and 0.4 MB
+per vertex. The staged bodies are already posed by the renderer under
+per-pixel lighting (`vPosedX` hands `vNrm` down; "7 posed by the renderer"),
+so the restriction looks stale - to check: the body light's per-corner tint
+(`bodyTintPerPixel`) and the mapped shadow's casters. Nothing on the M3's
+frame (~1.5 ms of CPU the GPU wait hides); on a console it is the crowd's
+whole CPU cost and its bus traffic. The original keeps no posed copy
+(`sub_48D3B0` / `sub_4947F0`, step 30).
+
+**3. Wet floors multiply the draws by five.** Rain held and the floors
+wet: 1181 -> 5281 draws, 870 -> 4898 state calls, `world begin..end` 4.8 ->
+12.2 ms of CPU, GPU +16 ms. None of the weather's parts
+(strips, splashes, veils, halos, streaks, wet bodies, puddles, drips) moves
+it; `wet` off does. So it is the wet RUNS drawn one by one (`o3de/wetfloor.h`)
+and the wet fragment (film, `puddleMask`, ripples, 16 streaks, the
+reflection's read). Lead, NOT read further: the wetness and the open-sky
+factor as a vertex attribute so a geometry stays one draw; the reflection
+pass is a second full lit frame, so lead A halves there too.
+
+**4. The mapped shadow is CPU, not GPU.** Not mapped: GPU 22.9 -> 22.3 but
+work 30.0 -> 25.0, `world begin..end` 4.7 -> 1.4 ms, uploads 339 -> 85. The
+pass re-submits the casters - and with it the crowd's corners (lead 2 would
+take most of this).
+
+**Not costs here:** ao, bloom, water, anisotropy, trilinear, the draw
+distance (each within 0.6 ms of GPU); the state cache holds (23000 calls
+skipped of 24000).
+
+**LEAD A BUILT, the same day - the lights by CHUNK (`GlesRenderer::
+lightsOfDraw`).** `begin` keeps the pass's packed lights;
+a lit plain draw sends `uPL` / `uPLCount` with the lights whose outer radius
+reaches its corners' box - `sub_493E40`'s reach test, once a chunk instead
+of once a fragment a light; the shader and the order unchanged.
+* **By draw alone it was worth little**: a lit corner walked 8.9 lights of
+  63.9, but GPU only 25.6 -> 21.1 ms. A batch runs over the whole set BY
+  MATERIAL, so the batches that fill the screen have boxes that take most
+  lights - the corner-weighted mean says nothing of the pixels.
+* **So a batch is cut**, in its corners' order, into chunks no wider than
+  `kLightChunkSide`, each with its own box and lights; neighbours one list
+  covers stay one GL draw. 4K dry, GPU ms / work ms by side
+  (`OMK_GLES_LIGHT_CHUNK`): whole 21.1 / 31.4, **1600 16.0 / 24.4**, 800
+  15.6 / 25.8, 400 16.2 / 26.0, 200 17.8 / 26.8 - past 1600 the extra draws
+  cost the CPU what the GPU gains. 1600 is the default.
+* **Kept between frames**: a run's chunks while the geometry's revision
+  holds (rebuilt in place - a CPU-posed body's change every frame), its
+  spans by a hash of the lights' places and reaches, two a run (the frame's
+  pass and the reflection's choose their lights from different eyes). A
+  sent list is kept for a draw it covers with at most `kLightSlack` (6)
+  lights over (`OMK_GLES_LIGHT_SLACK`).
+* **The picture**: byte-identical at the default, 1080p with 4x MSAA and
+  without (frame 200, `OMK_GLES_NO_LIGHT_CULL=1` against on). At sides of
+  400 and under WITH MSAA, 1 byte of 4147200 (one step of green at one
+  pixel); without MSAA 0 at every side - read as an edge pixel shaded at a
+  centre outside its triangle, so outside its chunk's box; not proven.
+  `engine: gles light cull` (slow) holds the identity without MSAA; the
+  reach halved turns it red with 453916 bytes.
+* **Measured** (M3, load 2-3, same binary off / on, twice each where two
+  figures):
+
+  | | work ms off -> on | GPU ms |
+  |---|---|---|
+  | 4K dry | 30.3 -> 26.9 (33 -> 37 fps; earlier pairs 29.1-34.8 -> 23.7-25.1) | 23.1 -> 16.0-17.1 |
+  | 4K rain | 39.2 -> 33.3 (26 -> 30 fps) | 30.9 -> 25.1 |
+  | 1080p dry | 13.1 -> 12.8-13.4 | 6.7 -> 5.6-6.2 |
+  | 1080p rain | 17.1 -> **19.2-19.9** | 11.0 -> 12.6-13.1 |
+
+* **THE COST: 1080p in the rain is ~2 ms SLOWER.** The frame there is bound
+  by the CPU's submit (5250 draws, lead 3), and the lists add ~950 state
+  calls and ~7% GL draws a frame: `world begin..end` 10.3 -> 12.0. With the
+  spans cached the selection itself is not it (`OMK_GLES_LIGHT_SLACK=64`
+  with `OMK_GLES_LIGHT_CHUNK=0`, almost no list sent, was +1.3 before the
+  in-place rebuild). Lead 3 (the wet runs as one draw) is what would take
+  it away; whether the default stays on is the reader's call.
+* **MEASURED AGAIN at the reader's asking** ("another app may have used the
+  GPU"), off / on interleaved, three pairs a size (load 2 rising to 9 by
+  the end), work ms: 4K dry 29.4 / 30.7 / 32.5 -> 24.2 / 24.9 / 28.9 (GPU
+  22.8-23.7 -> 16.1-16.5); 4K rain 36.6 / 38.2 / 38.4 -> 32.0 / 32.2 (GPU
+  29.7-30.8 -> 24.3); 1080p dry 12.6-15.9 -> 13.2-13.9; 1080p rain 17.2 /
+  17.9 (22.7 under the load) -> 20.1-21.5. The same picture as the table.
+  Then 4K rain alone, five pairs, on then off, GPU ms: 24.1 / 30.3, 27.9 /
+  34.0, 26.3 / 34.7, 29.5 / 35.2, 27.7 / 35.3 - both drift up as the machine
+  warms; the pair's gap holds at 6-8.
+* **OPEN - a slow mode seen three times, not reproduced.** 4K in the rain
+  with the lists ON read ~56 ms of GPU (work 66-68) in three runs of about
+  seventeen (`OMK_GLES_LIGHT_SLACK=6` twice, the default once); never in
+  about sixteen runs with them off, and not in the five pairs above, whose
+  60-frame windows are flat. Noise from another app is not excluded, nor is
+  a real second mode - the figure is close to the loop's 58 ms trap. To
+  watch in play before this is called done.
+* **What is left of the emitters' light at 4K**: 16.0 against 9.4 with it
+  off - triangles wider than a chunk, and the lights a pixel really has.
+* Vulkan, deko3d and the posed program (GPU-posed bodies) are untouched.
+* `verify.py: env switches` was red before this for `OMK_DYN_TARGET`,
+  `OMK_TILE_CAP`, `OMK_UPSCALE_FIXED` and `settings.h:538` - not this step's.
+
 ## What is NOT in scope
 
 * The software renderer's speed. It is the reference and a comparison tool;
