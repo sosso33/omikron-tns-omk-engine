@@ -5,6 +5,10 @@
 #include "playstate.h"
 #include "platform/events.h"
 
+#if defined(__vita__)
+extern "C" [[noreturn]] void omk_vita_leave(int rc);   // vita_main.cpp
+#endif
+
 int PlayState::finish() {
     auto& session = *session_;
     std::printf("%ld frames presented\n", frameNo);
@@ -130,6 +134,14 @@ int PlayState::finish() {
                 session.areasEntered(),
                 static_cast<int>(session.uiAnswers().size()),
                 session.zones().heightSkips());
+#if defined(__vita__)
+    // NO TEARDOWN ON THE CONSOLE: the first bench run there (2026-12-16) wrote
+    // the line above, then nothing, and the console hung. The audio, SDL and
+    // the session are the process's, and its exit gives them back.
+    omk::prof::close();   // `run` closes it after this, which is not reached
+    omk_vita_leave(0);
+#else
     front.close();
     return 0;
+#endif
 }

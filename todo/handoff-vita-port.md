@@ -431,6 +431,21 @@ assumed.
 
 ## 4. What to do next, in order
 
+**Added 2026-12-16 - the bench has RUN; the GPU is the limit.** The table is
+`todo/vita-port.md` "The bench". Anekbah, Qalisar and ARESTO14 take 20.5-26.1
+ms a frame, which is the GPU's time; the CPU waits. So, in order:
+1. **price the GPU's frame by parts** - the present pass made a plain copy, the
+   scene's opaque program without its `discard`, the world at half size - one
+   run each on the bench, before rewriting any of them;
+2. **`-O3` in the normal build**: nothing as played in 3D, 6.4 ms off the sneak;
+3. **the sneak**: 41 ms, CPU-bound, the one place measured under 30 fps
+   (`screens, hud` 27.2 ms);
+4. only once the GPU is under ~17 ms: the CPU (12-23 ms), where a submit on a
+   thread of its own would count (the Rayman 3 port: 23.1 -> 18.8 ms).
+**libgxm in vitaGL's place: nothing to gain as played today** - vitaGL's own
+code is 1.0 ms a frame in Anekbah, 1.8 in Qalisar, of a CPU that waits. It
+comes back only with step 4, or for a GPU feature vitaGL does not reach.
+
 **Added 2026-09-29 (`todo/optimization.md` steps 15-18, 27).** Since the last
 console log the GLES backend skips GL state a draw would set to the value it
 already has (1809 -> 92 state calls a street frame on the Mac; the frame

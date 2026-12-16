@@ -29,6 +29,7 @@
 #include "platform/datafs.h"
 #include "platform/env.h"
 #include "platform/events.h"
+#include "platform/glcount.h"
 #include "platform/hostfs.h"
 
 #include <algorithm>
@@ -40,6 +41,12 @@
 #include <map>
 #include <string>
 #include <vector>
+
+// WHICH BUILD measured, in the report's first line: two reports are laid side
+// by side by it (`tools/bench_compare.py`). The Vita's CMake names its variants.
+#ifndef OMK_BUILD_TAG
+#  define OMK_BUILD_TAG "default"
+#endif
 
 namespace {
 
@@ -176,10 +183,34 @@ void PlayState::benchRestore() {
     for (const auto& [name, was] : b.envWas) omk::envOverride(name.c_str(), b.envSet[name] ? was.c_str() : nullptr);
 }
 
+bool PlayState::benchFixed() const { return !opt.benchPath.empty() && omk::envOn("OMK_BENCH_FIXED"); }
+
+// FNV-1a, 32-bit, over the player's and every mover's place: equal at the end
+// of a step in two runs, the two measured the same pass
+std::uint32_t PlayState::benchPassHash() const {
+    constexpr std::uint32_t kBasis = 2166136261u, kPrime = 16777619u;
+    std::uint32_t h = kBasis;
+    const auto add = [&h](const float* p) {
+        unsigned char b[3 * sizeof(float)];
+        std::memcpy(b, p, sizeof b);
+        for (const unsigned char c : b) h = (h ^ c) * kPrime;
+    };
+    if (player) {
+        const float at[3] = {player->pos()[0], player->pos()[1], player->pos()[2]};
+        add(at);
+    }
+    if (session_)
+        for (const auto& m : session_->sliders().movers()) add(m.body);
+    return h;
+}
+
 void PlayState::benchSetup() {
     bench_ = std::make_shared<BenchRun>();
     auto& b = *bench_;
     b.out = std::fopen(opt.benchPath.c_str(), "w");
+    b.say("build %s (%s)%s%s", OMK_BUILD_TAG, OMK_PROFILE ? "development" : "release",
+          benchFixed() ? "; a fixed 1/30 s a frame, a fixed seed" : "",
+          omk::envOn("OMK_GLES_GPU_WAIT") ? "; the GPU waited for each frame" : "");
     b.say("the performance sweep - area %d (%s), %dx%d, %d frames settled and %d measured a step, "
           "the pacer at %d fps%s", session_ ? session_->activeArea() : -1, worldSet.c_str(), dispW, dispH,
           opt.benchSettle, opt.benchMeasure, frameRate, b.out ? "" : " (the report file could not be opened)");
@@ -357,6 +388,7 @@ void PlayState::benchFrame(double workMs) {
     if (b.at != static_cast<std::size_t>(-1) && b.at < b.steps.size() && !b.measuring) {
         b.measuring = true;
         b.left = opt.benchMeasure;
+        if (omk::envOn("OMK_GL_COUNT")) omk::glCount().start(omk::glCountClock);
         return;
     }
     // the step measured: its line
@@ -370,16 +402,39 @@ void PlayState::benchFrame(double workMs) {
             std::snprintf(s, sizeof s, "%s %.1f, ", secs[k].second.c_str(), secs[k].first);
             top += s;
         }
+        const bool counted = omk::glCount().on();
+        const omk::GlCountTotals gl = omk::glCount().stop();
         const double med = percentile(b.work, 0.5), p90 = percentile(b.work, 0.9), mx = percentile(b.work, 1.0);
         char gpuText[48] = "";
         if (!b.gpu.empty())
-            std::snprintf(gpuText, sizeof gpuText, "; GPU %.1f ms (p90 %.1f)", percentile(b.gpu, 0.5), percentile(b.gpu, 0.9));
+            std::snprintf(gpuText, sizeof gpuText, "; GPU%s %.1f ms (p90 %.1f)",
+                          omk::envOn("OMK_GLES_GPU_WAIT") ? " wait" : "", percentile(b.gpu, 0.5), percentile(b.gpu, 0.9));
         b.say("step %zu \"%s\": work median %.1f ms (%.0f fps), p90 %.1f, max %.1f%s; its switch %.0f ms, "
               "settling %.0f ms in all (max %.0f); weather drops %d; sections (ms a frame): %s",
               b.at + 1, b.steps[b.at].name.c_str(), med, med > 0.0 ? 1000.0 / med : 0.0, p90, mx, gpuText, b.switchMs,
               b.settleSum, b.settleMax, b.drops, top.c_str());
         omk::event("bench.step", {{"step", b.steps[b.at].name}, {"median", med}, {"p90", p90}, {"max", mx},
                                   {"switch", b.switchMs}, {"settle", b.settleSum}, {"drops", b.drops}});
+        // `OMK_GL_COUNT=1`: the submit's time, by whose code it was spent in
+        if (counted && gl.draws > 0) {
+            const double n = static_cast<double>(b.work.size()), draws = static_cast<double>(gl.draws);
+            constexpr double kUs = 1000.0;
+            b.say("step %zu GL: a frame, %.0f draws and %.0f GL calls - the GL library's own %.2f ms, the %.0f calls under "
+                  "it %.2f ms, waiting %.2f ms; a draw, %.1f + %.1f us (the clock's %.2f ms a frame taken off; the work "
+                  "above holds them)", b.at + 1, draws / n, static_cast<double>(gl.glCalls) / n, gl.glMs / n,
+                  static_cast<double>(gl.gxmCalls) / n, gl.gxmMs / n, gl.waitMs / n, gl.glMs * kUs / draws,
+                  gl.gxmMs * kUs / draws, gl.clockMs / n);
+        } else if (omk::envOn("OMK_GL_COUNT")) {
+            b.say("step %zu GL: not counted - this build has no timed GL calls (the Vita's has)", b.at + 1);
+        }
+        // THE PASS: where it ended. Two runs under `OMK_BENCH_FIXED=1` that
+        // print the same line measured the same frames
+        const std::uint32_t pass = benchPassHash();
+        b.say("step %zu pass: ended at frame %ld, player %d %d, hash %08x", b.at + 1, frameNo,
+              player ? static_cast<int>(player->pos()[0]) : 0, player ? static_cast<int>(player->pos()[2]) : 0,
+              static_cast<unsigned>(pass));
+        omk::event("bench.pass", {{"step", static_cast<long>(b.at + 1)}, {"frame", frameNo},
+                                  {"hash", static_cast<long>(pass)}});
         // `OMK_BENCH_SHOTS=<dir>`: each step's last frame, raw LE RGB565
         // (`step-NN-WxH.bin`), to lay two steps' pictures side by side
         if (const char* dir = omk::envStr("OMK_BENCH_SHOTS"); dir && *dir && world_) {

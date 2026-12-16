@@ -19296,6 +19296,100 @@ def c_engine_vita_printf():
         "each rewrite case OK, and the tool's own failure count"
 
 
+def c_engine_vita_bench_plan():
+    r"""The Vita's bench plan (`backends/vita/benchplan.h`), on the host: which
+    line each launch plays, from the state file the launch before it left.
+
+    The console starts ITSELF again after each run, so a plan that never ends
+    is a console stuck in a loop. `benchplan_test` drives the header through a
+    plan of three: played once each then no more, an edited plan from its
+    first line again, two builds' states apart, a garbled state, an unwritable
+    one, and a line's `--env` words apart from its arguments.
+    """
+    import subprocess, tempfile
+    eng = os.path.join(ROOT, "engine")
+    b = subprocess.run(["make", "-s", "build/vita_benchplan_test"], cwd=eng, capture_output=True, text=True)
+    binp = os.path.join(eng, "build", "vita_benchplan_test")
+    if b.returncode != 0 or not os.path.exists(binp):
+        return ("build failed",), ("built",), "engine/ must build"
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run([binp, tmp], capture_output=True, text=True)
+    verdicts = re.findall(r"^case .+: (OK|BAD)$", r.stdout, re.M)
+    return (r.returncode, len(verdicts), verdicts.count("BAD")), (0, 7, 0), \
+        "benchplan_test's exit status, its cases, and those that failed"
+
+
+def c_engine_gl_count():
+    r"""The split of the Vita's submit between OMK, vitaGL and libgxm
+    (`src/platform/glcount.h`, todo/vita-port.md "The bench") adds up.
+
+    A read of the console's clock costs about what a short GL call does, so
+    the counter takes its reads off; `glcount_test` drives it with a clock of
+    3 us a read and calls of known length: each share to the microsecond, a
+    nested entry counted once, the 32-bit clock wrapping round. And every GL
+    name `glesrender.cpp` draws with is on the list the linker wraps
+    (`glcount_list.inl`), or its time would pass for OMK's own.
+    """
+    import subprocess
+    eng = os.path.join(ROOT, "engine")
+    b = subprocess.run(["make", "-s", "build/vita_glcount_test"], cwd=eng, capture_output=True, text=True)
+    binp = os.path.join(eng, "build", "vita_glcount_test")
+    if b.returncode != 0 or not os.path.exists(binp):
+        return ("build failed",), ("built",), "engine/ must build"
+    r = subprocess.run([binp], capture_output=True, text=True)
+    verdicts = re.findall(r"^case .+: (OK|BAD)$", r.stdout, re.M)
+    read = lambda *p: open(os.path.join(eng, "backends", *p), encoding="utf-8").read()
+    listed = set(re.findall(r"^OMK_COUNTED\(\w+, [^,]+, (\w+),", read("vita", "glcount_list.inl"), re.M))
+    src = read("gles", "glesrender.cpp")
+    body = src[src.index("void GlesRenderer::submit(const Draw& d)"):src.index("void GlesRenderer::end()")]
+    used = set(re.findall(r"\b(gl[A-Z]\w+)\s*\(", re.sub(r"//[^\n]*", "", body))) - {"glFactor"}   # OMK's own
+    return (r.returncode, len(verdicts), verdicts.count("BAD"), len(used) > 10, sorted(used - listed)), \
+        (0, 6, 0, True, []), \
+        "glcount_test's exit status, its cases, those that failed; the submit's GL calls read, those not timed"
+
+
+def c_engine_bench_replay():
+    r"""`OMK_BENCH_FIXED=1`: the performance sweep measures THE SAME PASS twice
+    (todo/vita-port.md "The bench") - what lets two builds be laid side by side.
+
+    Anekbah's street, running through the crowd, 30 frames settled and 120
+    measured, on the GLES viewer: at 960x544, then at 1920x1080 with the GPU
+    waited for each frame - another frame rate. Each report's pass line (the
+    player's and every mover's place, hashed, at the step's end) must be the
+    same; and a third run with the player standing still must NOT be, or the
+    hash sees nothing. The waited run must report its GPU wait.
+    """
+    import platform, shutil, subprocess, tempfile
+    if platform.system() != "Darwin":
+        return ("skipped",), ("skipped",), "the hidden GL window is the Mac's"
+    play = _play_built("play-gles")
+    if not play:
+        return ("skipped",), ("skipped",), "no GLES build here (SDL + GL) - the backend is optional"
+    tmp = tempfile.mkdtemp()
+    got = []
+    try:
+        for name, res, hold, env in (("a", "960x544", "0*30,k200*400", {}),
+                                     ("b", "1920x1080", "0*30,k200*400", {"OMK_GLES_GPU_WAIT": "1"}),
+                                     ("c", "960x544", "0*430", {})):
+            f = os.path.join(tmp, name + ".txt")
+            subprocess.run([play, omkpaths.data_root(), os.path.join(ROOT, "tables"), "--saves",
+                            os.path.join(tmp, "saves-" + name), "--save", os.path.join(ROOT, "traces", "save-appart.bin"),
+                            "--nofmv", "--res", res, "--area", "0", "--stand", "1804,0,-6890,336", "--hold", hold,
+                            "--bench", f + ":30:120"], capture_output=True, encoding="latin-1", timeout=300,
+                           env=dict(os.environ, OMK_HIDDEN_WINDOW="1", OMK_BENCH_FIXED="1",
+                                    OMK_BENCH_STEPS="original", **env))
+            text = open(f, encoding="latin-1").read() if os.path.exists(f) else ""
+            got.append((re.findall(r"^step 1 pass: (.*)$", text, re.M), "GPU wait " in text))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    a, b, c = got
+    # (the hash alone for the third: the line also prints the player's place)
+    hashed = lambda r: r[0][0].split("hash ")[-1] if r[0] else ""
+    return (len(a[0]), a[0] == b[0], hashed(a) != hashed(c), len(c[0]), b[1]), (1, True, True, 1, True), \
+        "the pass line there; the same at another frame rate; another for another pass; the GPU wait reported " \
+        "(%s)" % (a[0][0] if a[0] else "no report")
+
+
 def c_engine_vita_build():
     r"""The engine still COMPILES FOR THE PS VITA (todo/vita-port.md B1).
 
@@ -53765,8 +53859,12 @@ def c_licence_headers():
     # scanned here (only `.h .cpp .c .inl` under engine/backends)
     # 721: + `engine/backends/sdl/playgpu_switch.cpp` (the Switch NRO with both
     # GPU backends, `[OMK] renderer`)
+    # 724: + `engine/backends/vita/benchplan.h`, `benchplan_test.cpp` (the Vita's
+    # bench plan) and `tools/bench_compare.py` (its reports side by side)
+    # 729: + `engine/src/platform/glcount.h`, `glcount.cpp`, `engine/backends/vita/
+    # glcount_vita.cpp`, `glcount_list.inl`, `glcount_test.cpp` (the submit's time split)
     return (authored, sorted(missing), len(vendored), mislabelled), \
-           (721, [], 10, []), \
+           (729, [], 10, []), \
            "authored source files under tools/, engine/src, engine/tools, " \
            "engine/backends and scripts/; those MISSING the SPDX tag; " \
            "vendored files in engine/third_party; and vendored files wrongly " \
@@ -56477,6 +56575,9 @@ SLOW = [
     ("engine: vita build", c_engine_vita_build, "todo/vita-port.md B1; backends/vita/CMakeLists.txt"),
     ("engine: 3ds build", c_engine_3ds_build, "todo/3ds-port.md step 0; backends/n3ds/Makefile"),
     ("engine: switch build", c_engine_switch_build, "todo/switch-port.md S1; backends/switch/CMakeLists.txt"),
+    ("engine: vita bench plan", c_engine_vita_bench_plan, "todo/vita-port.md; backends/vita/benchplan.h"),
+    ("engine: gl count", c_engine_gl_count, "todo/vita-port.md; src/platform/glcount.h"),
+    ("engine: bench replay", c_engine_bench_replay, "todo/vita-port.md; backends/sdl/playbench.cpp"),
     ("engine: vita printf", c_engine_vita_printf, "todo/vita-port.md; backends/vita/c99format.h"),
     ("engine: sweep grid", c_engine_sweep_grid, "todo/optimization.md 11; o3de/collision.h"),
     ("engine: shot run boxes", c_engine_shot_run_boxes, "todo/handoff-classic-mac.md 3g; o3de/collision.h"),

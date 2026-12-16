@@ -495,12 +495,30 @@ ifeq ($(wildcard $(VITASDK_DIR)/share/vita.toolchain.cmake),)
 else
 	@mkdir -p build/vita-tuned
 	VITASDK=$(VITASDK_DIR) PATH="$(VITASDK_DIR)/bin:$$PATH" \
-	    cmake -S backends/vita -B build/vita-tuned-cmake -DOMK_VITA_TUNE=ON >/dev/null
+	    cmake -S backends/vita -B build/vita-tuned-cmake -DOMK_VITA_TUNE=ON -DOMK_VITA_TAG=tuned >/dev/null
 	VITASDK=$(VITASDK_DIR) PATH="$(VITASDK_DIR)/bin:$$PATH" \
 	    cmake --build build/vita-tuned-cmake -j$(NPROC)
 	cp build/vita-tuned-cmake/omk_bench.vpk build/vita-tuned-cmake/omk_smoke.vpk \
 	    build/vita-tuned-cmake/omk_vita.vpk build/vita-tuned/
 	@echo "built build/vita-tuned/ (Cortex-A9 scheduling + LTO): omk_vita.vpk, omk_bench.vpk, omk_smoke.vpk"
+endif
+
+# A VITA VARIANT, installed BESIDE the game under its own title id, to be laid
+# against it by the bench (todo/vita-port.md "The bench"):
+#     make vita-variant TAG=o3 TITLE=OMKE00003 VARIANT_ARGS="-DOMK_VITA_OPT=-O3"
+.PHONY: vita-variant
+vita-variant:
+ifeq ($(wildcard $(VITASDK_DIR)/share/vita.toolchain.cmake),)
+	@echo "no VitaSDK found (\$$VITASDK or ~/vitasdk) - the Vita build is optional."
+else
+	@test -n "$(TAG)" -a -n "$(TITLE)" || { echo "make vita-variant TAG=name TITLE=OMKE0000N [VARIANT_ARGS=...]"; exit 1; }
+	@mkdir -p build/vita-$(TAG)
+	VITASDK=$(VITASDK_DIR) PATH="$(VITASDK_DIR)/bin:$$PATH" \
+	    cmake -S backends/vita -B build/vita-$(TAG)-cmake -DOMK_VITA_TAG=$(TAG) -DOMK_VITA_TITLE=$(TITLE) $(VARIANT_ARGS) >/dev/null
+	VITASDK=$(VITASDK_DIR) PATH="$(VITASDK_DIR)/bin:$$PATH" \
+	    cmake --build build/vita-$(TAG)-cmake -j$(NPROC)
+	cp build/vita-$(TAG)-cmake/omk_vita.vpk build/vita-$(TAG)/omk_vita-$(TAG).vpk
+	@echo "built build/vita-$(TAG)/omk_vita-$(TAG).vpk ($(TITLE))"
 endif
 
 # THE NINTENDO SWITCH BUILD (`todo/switch-port.md` S1): devkitA64 + libnx,
@@ -585,6 +603,16 @@ build/vita_bench: backends/vita/bench_main.cpp $(SRCOBJS)
 build/vita_c99format_test: backends/vita/c99format_test.cpp backends/vita/c99format.h
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Ibackends/vita -o $@ backends/vita/c99format_test.cpp
+
+# The Vita's bench plan (`backends/vita/benchplan.h`), on the host.
+build/vita_benchplan_test: backends/vita/benchplan_test.cpp backends/vita/benchplan.h
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Ibackends/vita -o $@ backends/vita/benchplan_test.cpp
+
+# The submit's time split (`src/platform/glcount.h`), on the host.
+build/vita_glcount_test: backends/vita/glcount_test.cpp src/platform/glcount.cpp src/platform/glcount.h
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ backends/vita/glcount_test.cpp src/platform/glcount.cpp
 
 # The GLES2 backend against the software reference, headless. macOS only: it
 # makes its GL context with CGL, and the legacy OpenGL framework is always

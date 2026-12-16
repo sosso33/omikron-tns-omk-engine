@@ -17,20 +17,33 @@
 //   ux0:data/omk/omk.ini        the config, read when present; OMK's menu writes it
 //   ux0:data/omk/args.txt       EXTRA arguments, one per line, when present -
 //                               how a device run is given `--area`, `--save`,
-//                               `--fps` or `--nofmv` without a rebuild
+//                               `--fps` or `--nofmv` without a rebuild; a
+//                               line `OMK_NAME=VALUE` sets that variable
+//   ux0:data/omk/bench/plan.txt THE PERFORMANCE SWEEP's plan, when present
+//                               (`benchplan.h`; `bench-plan.txt` beside this
+//                               file is one to copy): each launch plays its
+//                               next line, writes `bench/NN-<tag>.txt` and
+//                               closes; with an empty `bench/auto` beside
+//                               the plan it starts itself again instead
 //
 // The frame is the Vita's own 960x544, drawn 1:1. The 3D keeps its proportions - the camera's field of view is
 // horizontal and the vertical follows the frame - but the INTERFACE is
 // authored at 640x480 and the engine's own I2D scaling (`v * w / 640`,
 // `v * h / 480`) stretches it to 16:9. `--res 640x480` in args.txt gives the
 // 4:3 frame back, pillarboxed into the screen.
+#include "benchplan.h"
+
+#include <psp2/appmgr.h>
 #include <psp2/io/dirent.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <psp2/rtc.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <malloc.h>
 #include <new>
@@ -63,6 +76,14 @@ constexpr const char* kTables = "app0:tables";
 constexpr const char* kSaves  = "ux0:data/omk/saves/GAMES";
 constexpr const char* kIni    = "ux0:data/omk/omk.ini";
 constexpr const char* kExtra  = "ux0:data/omk/args.txt";
+const std::string     kBench  = "ux0:data/omk/bench";
+constexpr const char* kBenchSave = "app0:bench/save-appart.bin";   // the VPK's own: a forced start needs a player record
+// WHICH BUILD: CMakeLists.txt's OMK_VITA_TAG (playbench.cpp takes the same)
+#ifndef OMK_BUILD_TAG
+#  define OMK_BUILD_TAG "default"
+#endif
+// the sweep's frames a run: settled, then measured (20 s of play at 30 fps)
+constexpr int kBenchSettle = 120, kBenchMeasure = 600;
 
 bool exists(const char* path) {
     SceIoStat st;
@@ -89,7 +110,37 @@ int seedTree(const std::string& from, const std::string& to) {
     sceIoDclose(d);
     return copied;
 }
+
+// the sweep, as `omk_vita_leave` needs it: this launch is a run of the plan,
+// and another is left after it
+bool g_planned = false, g_again = false;
+// the restart by the app itself is ASKED FOR, by this empty file: it has not
+// been seen to work on a console, and the first try there ended in a hang
+constexpr const char* kBenchAuto = "ux0:data/omk/bench/auto";
 }  // namespace
+
+// THE WAY OUT, for every end of the game: the log onto the card, then the
+// process. `playsetup_finish.cpp` calls it instead of tearing down.
+extern "C" [[noreturn]] void omk_vita_leave(int rc) {
+    const bool restart = g_again && exists(kBenchAuto);
+    if (restart) std::printf("bench: the next run - starting again\n");
+    else if (g_again) std::printf("bench: this run is done - launch the game again for the next\n");
+    else if (g_planned) std::printf("bench: the plan is done - the next launch is the game\n");
+    std::printf("leaving\n");
+    std::fflush(stdout);
+    std::fflush(stderr);
+    omk_vita_log_flush();          // the log is drained by a thread; the exit must not lose its tail
+    sceIoSync("ux0:", 0);          // ...nor a hang after this line, the card's own cache
+    if (restart) {
+        const int err = sceAppMgrLoadExec("app0:eboot.bin", nullptr, nullptr);
+        std::printf("bench: the restart was REFUSED (0x%08x) - launch the game again for the next run\n",
+                    static_cast<unsigned>(err));
+        std::fflush(stdout);
+        omk_vita_log_flush();
+    }
+    sceKernelExitProcess(rc);
+    for (;;) sceKernelDelayThread(1000 * 1000);   // the exit does not return
+}
 
 int main(int, char**) {
     // The CPU at its best case, as the bench asks for it: 444 MHz is what the
@@ -132,8 +183,44 @@ int main(int, char**) {
         std::string line;
         while (std::getline(extra, line)) {
             while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-            if (!line.empty() && line[0] != '#') args.push_back(line);
+            if (line.empty() || line[0] == '#') continue;
+            omkvita::EnvWord kv;
+            if (line.rfind("OMK_", 0) == 0 && omkvita::envWord(line, kv)) {
+                setenv(kv.first.c_str(), kv.second.c_str(), 1);
+                std::printf("args.txt: %s=%s\n", kv.first.c_str(), kv.second.c_str());
+                continue;
+            }
+            args.push_back(line);
         }
+    }
+    // THE PERFORMANCE SWEEP: this launch's line of the plan, if one is left
+    const omkvita::BenchPlan plan = omkvita::readPlan(kBench + "/plan.txt");
+    const std::string benchState = kBench + "/state-" OMK_BUILD_TAG ".txt";
+    const int run = omkvita::nextRun(plan, benchState);
+    if (run >= 0) {
+        std::vector<omkvita::EnvWord> env;
+        char report[96];
+        std::snprintf(report, sizeof report, "/%02d-" OMK_BUILD_TAG ".txt:%d:%d", run + 1, kBenchSettle, kBenchMeasure);
+        for (const char* a : {"--nofmv", "--save", kBenchSave}) args.push_back(a);
+        // one pass, the same frames in every build; the run's line may say otherwise
+        setenv("OMK_BENCH_FIXED", "1", 1);
+        setenv("OMK_BENCH_STEPS", "original", 1);
+        omkvita::splitRun(plan.runs[static_cast<std::size_t>(run)], args, env);
+        for (const auto& [name, value] : env) setenv(name.c_str(), value.c_str(), 1);
+        args.push_back("--bench");
+        args.push_back(kBench + report);
+        const bool kept = omkvita::writeNext(plan, benchState, run + 1);
+        g_planned = true;
+        g_again = kept && run + 1 < static_cast<int>(plan.runs.size());
+        // NO `sceKernelPowerLock` here: the first console runs held it, never
+        // unlocked, and the console ended unable to start an app or to power
+        // off. SDL's event pump ticks the idle timers already
+        // (`sceKernelPowerTick`), which is what keeps a run awake.
+        std::printf("bench: run %d of %d (build %s)%s: %s\n", run + 1, static_cast<int>(plan.runs.size()), OMK_BUILD_TAG,
+                    kept ? "" : " - THE STATE COULD NOT BE WRITTEN, no run after this one",
+                    plan.runs[static_cast<std::size_t>(run)].c_str());
+        std::printf("bench: clocks - CPU %d MHz, bus %d, GPU %d, GPU crossbar %d\n", scePowerGetArmClockFrequency(),
+                    scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
     }
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
@@ -176,9 +263,7 @@ int main(int, char**) {
     }
     std::fflush(stdout);
     std::fflush(stderr);
-    omk_vita_log_flush();          // the log is drained by a thread; the exit must not lose its tail
-    sceKernelExitProcess(rc);
-    return rc;
+    omk_vita_leave(rc);
 }
 
 

@@ -2569,7 +2569,7 @@ void PlayState::rebuildWorld() {
 
 // the interface's clock: the wall's, or a headless run's frames at 30 a second
 long PlayState::uiClockMs() {
-    if (frames > 0) return frameNo * 1000 / 30;
+    if (frames > 0 || benchFixed()) return frameNo * 1000 / 30;
     return static_cast<long>(front.ticksMs());
 }
 

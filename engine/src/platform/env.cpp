@@ -19,6 +19,7 @@ namespace {
 constexpr const char* kSwitches[] = {
     "OMK_ACTIVE_POOL_ONLY",     // A/B: a staged body's program looked up in the active pool alone - the old, wrong lookup (engine: walk-in scene)
     "OMK_AUDIO_DEVICE",         // the world's audio device opened in a --frames run too, which never opens it (engine: sdl3)
+    "OMK_BENCH_FIXED",          // =1 the bench's run steps 1/30 s a frame whatever the frame took, on a fixed seed: one pass, replayed (engine: bench replay)
     "OMK_BENCH_SHOTS",          // =<dir> the bench writes each step's last frame there (step-NN-WxH.bin, RGB565)
     "OMK_BENCH_STEPS",          // =2,19,23 the bench runs only those steps (their numbers in the full list)
     "OMK_BENCH_VARY",           // =NAME=v1,v2 the bench's steps again under each value of that variable
@@ -67,6 +68,7 @@ constexpr const char* kSwitches[] = {
     "OMK_GL1_OFFSCREEN",        // GL1, the SDL build on Mac OS X: the offscreen target and its readback kept, not the window's own context
     "OMK_GL1_PER_CORNER",       // GL1: every draw submitted corner by corner, not in the original's shape (--gl1-per-corner)
     "OMK_GL1_WINDOW",           // =WxH GL1: the window opened at that size instead of the frame's - the scaled present (engine: gl1 window fit)
+    "OMK_GLES_GPU_WAIT",        // =1 GLES: a glFinish before the swap, its wait taken as the frame's GPU time - for a GL with no timer (the Vita)
     "OMK_GLES_LADDER",          // GLES on the Switch: GPU timestamps per pass - shadow, reflection, draws, post, present - said every 60 frames; =2 a glFinish before each, the work done rather than taken (todo/deko3d.md)
     "OMK_GLES_LIGHT_CHUNK",     // GLES: the side, game units, a lit batch is cut to for its lights (0: whole; todo/optimization.md step 40)
     "OMK_GLES_LIGHT_SLACK",     // GLES: the lights a sent list may hold beyond a draw's own and be kept (todo/optimization.md step 40)
@@ -74,6 +76,7 @@ constexpr const char* kSwitches[] = {
     "OMK_GLES_NO_LIGHT_CULL",   // GLES: every lit draw walks all the pass's lights, not those reaching its box (todo/optimization.md step 40)
     "OMK_GLES_NO_STATE_CACHE",  // GLES: the draw-state cache off (engine: gles state cache)
     "OMK_GLES_WINDUMP",         // =<path> GLES: the window's own picture written on the last frame (engine: gles overlay)
+    "OMK_GL_COUNT",             // =1 the Vita's bench: the submit's time split between OMK, vitaGL and libgxm (platform/glcount.h); it slows the frame
     "OMK_GL_FLUSH",             // =N GLES hands its commands to the GPU (glFlush) every N draws - an instrument
     "OMK_GPU_PRESENT_STATS",    // log: the GPU present's counts every 30 frames (engine: gpu present)
     "OMK_GPU_TIMES",            // Vulkan: the GPU's time per pass (shadow, reflection, scene, post), every 60 frames

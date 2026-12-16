@@ -1,0 +1,29 @@
+# THE VITA'S BENCH PLAN - copy this file to ux0:data/omk/bench/plan.txt and
+# launch the game: it plays each line, writes ux0:data/omk/bench/NN-<tag>.txt
+# and closes: launch it again for the next, until it opens as the game. (An empty
+# file ux0:data/omk/bench/auto makes it start itself again - not yet seen to work.)
+# One run a line; `--env NAME=VALUE` sets a variable for that run.
+#
+# Each place twice: as the game plays it (the frame's work), then with the GPU
+# waited for every frame (its own time; the work is then the CPU's and the
+# GPU's added, not the frame as played). The street and Qalisar a third time,
+# counted.
+
+# 1-2: Anekbah's street, standing in the crowd
+--area 0 --stand 1804,0,-6890,336
+--area 0 --stand 1804,0,-6890,336 --env OMK_GLES_GPU_WAIT=1
+# 3: ...and its submit's time split between OMK, vitaGL and libgxm: read the
+# "GL:" line alone, the counting slows the frame
+--area 0 --stand 1804,0,-6890,336 --env OMK_GL_COUNT=1
+# 4-5: ...running through it
+--area 0 --stand 1804,0,-6890,336 --hold 0*30,k200*900
+--area 0 --stand 1804,0,-6890,336 --hold 0*30,k200*900 --env OMK_GLES_GPU_WAIT=1
+# 6-8: Qalisar's neon street
+--area 101 --stand 15300,0,-10050,270
+--area 101 --stand 15300,0,-10050,270 --env OMK_GLES_GPU_WAIT=1
+--area 101 --stand 15300,0,-10050,270 --env OMK_GL_COUNT=1
+# 9-10: the restaurant ARESTO14, whose swap took 44-57 ms on 2026-11-18
+--area 217
+--area 217 --env OMK_GLES_GPU_WAIT=1
+# 11: the sneak open over the street - the interface composed on the CPU
+--area 0 --stand 1804,0,-6890,336 --sneak

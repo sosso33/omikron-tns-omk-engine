@@ -41,12 +41,21 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 option(OMK_VITA_GAME "build the game itself (omk_vita.vpk)" ON)
 
-set(VITA_APP_NAME "OMK")
+# A VARIANT (`make vita-variant TAG=...`, todo/vita-port.md "The bench"): its
+# tag names its bench reports, its own title id lets it sit beside the game's.
+set(OMK_VITA_TAG "default" CACHE STRING "the build's name in the bench reports")
+set(OMK_VITA_TITLE "OMKE00001" CACHE STRING "the game's title id")
+set(OMK_VITA_OPT "-O2" CACHE STRING "the optimization level")
+if(OMK_VITA_TAG STREQUAL "default")
+  set(VITA_APP_NAME "OMK")
+else()
+  set(VITA_APP_NAME "OMK ${OMK_VITA_TAG}")
+endif()
 set(VITA_VERSION  "00.01")
 # A homebrew title id: four letters and five digits, unique on the device.
 set(OMK_TITLE_BENCH "OMKB00001")
 set(OMK_TITLE_SMOKE "OMKS00001")
-set(OMK_TITLE_GAME  "OMKE00001")
+set(OMK_TITLE_GAME  "${OMK_VITA_TITLE}")
 
 set(ENGINE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
@@ -56,7 +65,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # float loops. `-ffp-contract=off` keeps FMA contraction from changing a
 # float result against the host's - the bench's hash is only comparable across
 # machines if both compute the same operations (`bench_main.cpp`).
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -Wall -Wextra -Wshadow -mfpu=neon -mfloat-abi=hard -ffp-contract=off")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OMK_VITA_OPT} -Wall -Wextra -Wshadow -mfpu=neon -mfloat-abi=hard -ffp-contract=off")
 # `-DOMK_VITA_ASSERTS=ON`: libstdc++'s bounds checks (vector / string / span
 # indexing), so an out-of-range write ABORTS at its line with a message instead
 # of corrupting newlib's heap silently - the Vita has no sanitizer.
@@ -181,6 +190,7 @@ if(OMK_VITA_GAME)
     ${CMAKE_CURRENT_SOURCE_DIR}/vita_main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/avmovie.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp   # the submit's time split (platform/glcount.h)
     ${ENGINE}/backends/sdl/play.cpp
     ${ENGINE}/backends/sdl/sdlfront.cpp
     ${ENGINE}/backends/sdl/playscene.cpp
@@ -222,8 +232,21 @@ if(OMK_VITA_GAME)
     ${ENGINE}/backends/gles/glesrender.cpp)
   set_source_files_properties(${ENGINE}/backends/sdl/play.cpp
     PROPERTIES COMPILE_DEFINITIONS "main=omk_play_main")
-  target_compile_definitions(omk_vita PRIVATE OMK_GLES=1)
+  target_compile_definitions(omk_vita PRIVATE OMK_GLES=1 OMK_BUILD_TAG="${OMK_VITA_TAG}")
   target_include_directories(omk_vita PRIVATE $ENV{VITASDK}/arm-vita-eabi/include/SDL2)
+  # ...its calls, by name from the list the wrappers are made of
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/glcount_list.inl)
+  file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/glcount_list.inl OMK_COUNTED_LINES REGEX "^OMK_COUNTED")
+  foreach(line IN LISTS OMK_COUNTED_LINES)
+    if(line MATCHES "^OMK_COUNTED\\([A-Za-z]+, [^,]+, ([A-Za-z0-9_]+),")
+      target_link_options(omk_vita PRIVATE -Wl,--wrap=${CMAKE_MATCH_1})
+    else()
+      message(FATAL_ERROR "glcount_list.inl: no name read in: ${line}")
+    endif()
+  endforeach()
+  if(OMK_VITA_TUNE)   # real objects, as printf_c99.cpp above
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp PROPERTIES COMPILE_OPTIONS "-fno-lto")
+  endif()
   target_link_libraries(omk_vita omk_engine SDL2 ${OMK_VITAGL_LIBS}
     SceAudio_stub SceAudioIn_stub SceTouch_stub SceHid_stub SceMotion_stub SceRtc_stub SceAvPlayer_stub
     SceIofilemgr_stub pthread)
@@ -247,5 +270,6 @@ if(OMK_VITA_GAME)
   message(STATUS "precompiled shaders: ${OMK_GXP_COUNT} .gxp in the VPK")
   vita_create_vpk(omk_vita.vpk ${OMK_TITLE_GAME} eboot.bin
     VERSION ${VITA_VERSION} NAME ${VITA_APP_NAME}
+    FILE ${ENGINE}/../traces/save-appart.bin bench/save-appart.bin   # the bench plan's player record
     ${OMK_TABLE_FILES} ${OMK_GXP_FILES})
 endif()

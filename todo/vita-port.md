@@ -1247,6 +1247,105 @@ cutout blind spot is still open and is written into its check's docstring.
 
 ---
 
+### The bench (2026-12-16; runs on a console, the hang at its exit FIXED)
+
+`omk_bench.vpk` is the device factor; this is the GAME measured, the Switch's
+performance sweep (`--bench`, `backends/sdl/playbench.cpp`) made to run on the
+Vita and to be laid side by side between builds.
+
+1. copy `engine/backends/vita/bench-plan.txt` to
+   `ux0:data/omk/bench/plan.txt`;
+2. launch the game: it plays one line of the plan (120 frames settled, 600
+   measured), writes `bench/NN-<tag>.txt` and closes. Launch it again for the
+   next line, until it opens as the game. Stopped midway, the next launch goes
+   on from the line after. An empty `ux0:data/omk/bench/auto` makes it start
+   itself again instead (`sceAppMgrLoadExec`) - NOT seen to work on a console;
+3. copy `ux0:data/omk/bench/` back and `python3 tools/bench_compare.py <dir>`.
+
+* **THE FIRST CONSOLE RUN HUNG THE CONSOLE** (2026-12-16, the default build):
+  the run was measured whole (Anekbah standing, work median 24.6 ms, p90 25.5,
+  the reader's `omk.ini` enhancements ON), and the log's last line is
+  `finish`'s last. The next would have been `the next run - starting again`,
+  drained before the restart is asked for - so the hang is most likely in the
+  teardown (`front.close()`, `PlayState`'s destructor) and not in the restart;
+  NOT proven, as the tail of a file can be lost with the power. The Vita now
+  has NO teardown: `omk_vita_leave` writes the log, syncs the card and ends
+  the process, from `finish`. The restart is off unless asked for.
+* **...AND IT HUNG AGAIN** (the 18:04 run, the teardown already gone and the
+  lock still held): its log ENDS ON `leaving`, the run measured whole (work
+  median 25.1 ms, p90 26.0 at the DEFAULT settings, the pass hash `d04d7bb6`
+  of the first). So the hang is in the process's END - `sceIoSync` or
+  `sceKernelExitProcess` - and the first run's, whose log was not synced, may
+  have been the same one: the teardown is no longer the likely cause. The game
+  frozen, the system menu alive but unable to launch anything, the power-off on
+  an endless spinner. The bench held `sceKernelPowerLock` (auto-suspend, OLED
+  off) and never unlocked it - the one power call in the tree, new with the
+  bench. REMOVED: SDL's event pump already calls `sceKernelPowerTick`. **CONFIRMED
+  ON THE CONSOLE the same evening: the app closes by itself** - the lock was
+  that build's only change, so the lock was the cause. Never hold it across a
+  process's end. `bench/auto` (the restart) has not been tried again since.
+* **THE FIRST WHOLE PLAN, 2026-12-16** (33 runs, three builds, default
+  settings, every pass the same in the three). Medians, ms, the default build:
+
+  | place | work as played | GPU waited for | the rest (CPU) | vitaGL's own |
+  |---|---|---|---|---|
+  | Anekbah standing | 25.1 | 26.1 | 19.0 | 1.01 (86 draws) |
+  | Anekbah running | 23.0 | 24.2 | 15.7 | - |
+  | Qalisar | 26.1 | 27.8 | 22.5 | 1.82 (138 draws) |
+  | ARESTO14 | 20.5 | 21.1 | 12.3 | - |
+  | the sneak open | 41.3 | - | - | - |
+
+  - **The 3D is GPU-BOUND in all four places**: the frame as played is the GPU's
+    time, and what `-O3` takes off the CPU (0.7-2.0 ms with the GPU waited for)
+    comes back as swap: 0.0 to 0.1 ms as played.
+  - **libgxm in vitaGL's place would gain nothing as played today**: vitaGL's
+    own code is 1-2 ms of a CPU that is already waiting.
+  - **ARESTO14 costs 21.1 ms of GPU for 1.4 ms of submit**: most of the bill
+    looks like a cost per PIXEL, not per object. Suspects, READ in the shaders
+    and not measured: the present pass (the 565 dither in fp32 over the whole
+    screen) and the scene program's `discard` and `highp`.
+  - **The sneak is CPU-bound and under 30 fps**: `screens, hud` 27.2 ms; `-O3`
+    takes the frame to 34.9 (-6.4).
+  - **The tuned build (Cortex-A9 + LTO) gains nothing** (+-0.3 ms): dropped.
+  - ARESTO14's 44-57 ms swap of 2026-11-18 did not come back: 8.4 ms.
+* **The plan**: Anekbah's street standing and running, Qalisar's neon street,
+  ARESTO14 - each as played, then with the GPU waited for -, the sneak open, and
+  the street and Qalisar once more COUNTED (below): eleven runs.
+  `backends/vita/benchplan.h` keeps where it stands a build
+  (`state-<tag>.txt`, with the plan's hash): an edited plan starts over,
+  deleting the state plays the same one again.
+* **The same frames every time**: `OMK_BENCH_FIXED=1` (the plan sets it) steps
+  the simulation a `--frames` run's 1/30 s on its fixed seed. Each step prints
+  its PASS - the player's and every mover's place, hashed, at its end; two
+  reports with the same pass measured the same frames, and `bench_compare.py`
+  refuses to subtract two that differ. On the M3: the street the same at
+  960x544, with the GPU waited for, and at 4K; two free runs not.
+  `engine: bench replay` holds it.
+* **A GPU time**, which vitaGL has no timer for: `OMK_GLES_GPU_WAIT=1` calls
+  `glFinish` before the swap (at `cd3791e` it ends the scene, then
+  `sceGxmFinish`) and takes the wait. The SGX renders a scene once it is ended
+  and the world's ends just before the present, so it should be nearly all of
+  the GPU's time - READ in vitaGL, not measured. The work of such a run is the
+  CPU's and the GPU's ADDED; the run without it is the frame as played.
+* **Whose time the submit is** (`OMK_GL_COUNT=1`, `platform/glcount.h`): the
+  linker sends the 56 GL calls OMK makes once a set is up, and the 38 libgxm
+  calls vitaGL draws with, through timed wrappers
+  (`backends/vita/glcount_list.inl`, `--wrap`). The report's `GL:` line gives a
+  frame's ms in vitaGL's OWN code, in libgxm under it, and waiting, and the
+  first two a draw; the rest of `world begin..end` is OMK's. **vitaGL's own is
+  what a backend written on libgxm could take away** - libgxm's stays, with
+  whatever such a backend does in vitaGL's place - so it is a ceiling, not a
+  forecast. The clock's reads are measured and taken off; they still slow the
+  run, so its work is not the frame's. Checked in the linked program: 807 call
+  sites, none past the wrappers. `engine: gl count` holds the arithmetic and
+  the list.
+* **Variants beside the game**: `make vita-variant TAG=o3 TITLE=OMKE00003
+  VARIANT_ARGS="-DOMK_VITA_OPT=-O3"` builds one under its own title id and
+  name; each plays the whole plan from the one file. A line `OMK_NAME=VALUE`
+  in `args.txt` now sets a variable, on any run.
+* `args.txt` and `omk.ini` still apply under the plan: the report's "the run's
+  settings" line says what was on.
+
 ## 4. Traps met while writing this
 
 * **`thread_local` IS NOT PER THREAD on the Vita** for the kernel threads

@@ -1728,6 +1728,7 @@ private:
     // THE GPU TIMER (`gpuFrameMs`, OMK_GLES_TIMER): a ring of TIME_ELAPSED
     // queries, a frame from `begin` to the swap, read back when in
     double gpuMs_ = -1.0;
+    bool gpuWaited_ = false;                 // ...it is `OMK_GLES_GPU_WAIT`'s wait
     long flushEvery_ = 0, flushCount_ = 0;   // `OMK_GL_FLUSH` (read each frame: the sweep switches it)
 #if OMK_GLES_TIMER
     using QGen = void (*)(GLsizei, GLuint*);
@@ -3364,6 +3365,18 @@ void GlesRenderer::ladRead() {
 
 // ...the frame closed and the oldest answer read, never waited for
 void GlesRenderer::timerFrameEnd() {
+    // NO TIMER ON THE VITA: vitaGL's glFinish ends the scene and waits for the
+    // GPU (`sceGxmFinish`). The SGX renders a scene once it is ended, and the
+    // world's ends just before the present, so the wait is nearly all of the
+    // frame's GPU time. A GPU that starts earlier (the Mac's) reads low.
+    if (omk::envOn("OMK_GLES_GPU_WAIT")) {
+        const double t0 = glesClockMs();
+        glFinish();
+        gpuMs_ = glesClockMs() - t0;
+        gpuWaited_ = true;
+        return;
+    }
+    if (gpuWaited_) { gpuMs_ = -1.0; gpuWaited_ = false; }   // the bench switched it off: no stale wait
 #if OMK_GLES_TIMER
     if (ladOpen_) {
         ladMark(5);

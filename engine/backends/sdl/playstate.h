@@ -960,6 +960,10 @@ struct PlayState {
     struct BenchRun;
     std::shared_ptr<BenchRun> bench_;
     bool benchDone_ = false;
+    // `OMK_BENCH_FIXED=1`: the simulation steps a `--frames` run's 1/30 s and
+    // draws its fixed seed, so two builds' passes are the same frames
+    bool benchFixed() const;
+    std::uint32_t benchPassHash() const;   // where the player and the crowd stand, hashed
     void benchFrame(double workMs);
     void benchSetup();
     void benchRestore();

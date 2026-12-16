@@ -385,7 +385,7 @@ void PlayState::inputPause() {
     // A frame-bounded run keeps the fixed 1/30 so the headless checks stay
     // deterministic. The clamp is for a hitch: a long stall must not jump
     // the pose forward by however long the window was dragged.
-    if (!frames) {
+    if (!frames && !benchFixed()) {
         const std::uint32_t nowMs = front.ticksMs();
         // THE SMOOTHING (`Game_Frame`, todo/drift-audit.md T6): the delta is
         // made from `dword_4E9700 = (dword_4E9700 + raw) >> 1`, integer
