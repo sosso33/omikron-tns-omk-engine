@@ -19,6 +19,8 @@
 //                               how a device run is given `--area`, `--save`,
 //                               `--fps` or `--nofmv` without a rebuild; a
 //                               line `OMK_NAME=VALUE` sets that variable
+//   ux0:data/omk/remaster/      THE REMASTER, when present: pack/pack.omkp,
+//                               grades/, films/ (`scripts/vita-remaster.sh`)
 //   ux0:data/omk/bench/plan.txt THE PERFORMANCE SWEEP's plan, when present
 //                               (`benchplan.h`; `bench-plan.txt` beside this
 //                               file is one to copy): each launch plays its
@@ -76,6 +78,7 @@ constexpr const char* kTables = "app0:tables";
 constexpr const char* kSaves  = "ux0:data/omk/saves/GAMES";
 constexpr const char* kIni    = "ux0:data/omk/omk.ini";
 constexpr const char* kExtra  = "ux0:data/omk/args.txt";
+constexpr const char* kRemaster = "ux0:data/omk/remaster";
 const std::string     kBench  = "ux0:data/omk/bench";
 constexpr const char* kBenchSave = "app0:bench/save-appart.bin";   // the VPK's own: a forced start needs a player record
 // WHICH BUILD: CMakeLists.txt's OMK_VITA_TAG (playbench.cpp takes the same)
@@ -176,6 +179,15 @@ int main(int, char**) {
 
     std::vector<std::string> args = {"omk-play", kRoot, kTables,
                                      "--saves", kSaves, "--res", "960x544"};
+    // THE REMASTER (`todo/remaster.md` "The Vita's pack"), its folder taken
+    // when it is on the card - `pack/` (pack.omkp: the BC1/BC3 textures),
+    // `grades/` (the city grades), `films/` (EIDOS.mp4...: H.264, made by
+    // `scripts/vita-remaster.sh`); without it the game is the original's. As
+    // the Quest's (`android_main.cpp`): SELECT switches it on the running game
+    if (SceIoStat rs{}; sceIoGetstat(kRemaster, &rs) >= 0 && SCE_S_ISDIR(rs.st_mode)) {
+        args.push_back("--remaster");
+        args.push_back(kRemaster);
+    }
     // always named: read when it is there, and where OMK's options menu writes
     args.push_back("--config");
     args.push_back(kIni);

@@ -988,6 +988,10 @@ struct PlayState {
     // the draw (`backends/remaster/playremaster_draw.cpp`)
     // the intro film's upscaled copy, opened into `mov` (smoothed) - false: none
     bool remasterOpenFilm(const std::string& real, omk::Movie& mov, const char* name);
+    // ...and the Vita's: `<remaster>/films/<STEM>.mp4` (H.264, its hardware
+    // decoder's), "" when none or the original mode is shown
+    std::string remasterFilmMp4(const std::string& stem) const;
+    std::string remasterFilmDir_;                  // `<preset>/films`, when the preset has one
     void remasterViewMist(omk::View& v);
     int  remasterViewLights(omk::View& v, bool& fxPix, float& kFxView);
     void remasterPointLights(omk::View& v, std::vector<std::pair<float, const omk::Light3do*>>& fx,

@@ -15,6 +15,7 @@
 #include "platform/env.h"
 #include "platform/events.h"
 #include "platform/filmpack.h"
+#include "platform/hostfs.h"
 #include "platform/movie.h"
 
 #include <algorithm>
@@ -245,6 +246,12 @@ bool PlayState::remasterOpenFilm(const std::string& real, omk::Movie& mov, const
     std::printf("  %s: from the film pack, %s - a REMASTER feature\n", name, hd.c_str());
     omk::event("film.pack", {{"film", name}, {"w", mov.info().width}, {"h", mov.info().height}});
     return true;
+}
+
+std::string PlayState::remasterFilmMp4(const std::string& stem) const {
+    if (!remasterShown_ || remasterStartHidden_ || remasterFilmDir_.empty()) return {};
+    const std::string p = remasterFilmDir_ + "/" + stem + ".mp4";
+    return omk::hostfs::pathExists(p) ? p : std::string();
 }
 
 // A STRENGTH MOVED BY OMK'S OPTIONS MENU (`todo/graphics-menu.md` 3a), on the

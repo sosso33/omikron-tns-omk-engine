@@ -43,6 +43,7 @@ void PlayState::remasterGrade() {}
 void PlayState::remasterAliasGrey(const omk::Texture&, const omk::Texture&) {}
 void PlayState::remasterConfigure(omk::Renderer&) {}
 bool PlayState::remasterOpenFilm(const std::string&, omk::Movie&, const char*) { return false; }
+std::string PlayState::remasterFilmMp4(const std::string&) const { return {}; }
 void PlayState::remasterViewMist(omk::View& v) { v.mist = 0.0f; v.rain = 0.0f; v.dust = 0.0f; v.veil = 0.0f; v.halo = 0.0f; v.streaks = 0.0f; v.streakLights.clear(); }
 // the per-pixel lighting as it always was: no night, no relief, no point lights
 int PlayState::remasterViewLights(omk::View& v, bool& fxPix, float& kFxView) {

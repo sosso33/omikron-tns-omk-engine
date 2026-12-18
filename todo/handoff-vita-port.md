@@ -439,6 +439,8 @@ ms a frame, which is the GPU's time; the CPU waits. So, in order:
    **DONE 2026-12-18**: the specialised scene programs and the lighter dither
    are the default, GPU 26.0 -> 7.8 ms in Anekbah (`vita-port.md` "The
    bench"), their `.gxp` in the shader cache. Left: the frame as played;
+   **THE REMASTER IS WIRED IN (2026-12-18, `remaster.md` "The Vita's pack"):
+   textures, grades, films - built, not yet run on a console;**
 2. **`-O3` in the normal build**: DONE 2026-12-17 - nothing as played in 3D,
    6.4 ms off the sneak;
 3. **the sneak**: 41 ms, CPU-bound, the one place measured under 30 fps

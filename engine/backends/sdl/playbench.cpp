@@ -30,6 +30,7 @@
 #include "platform/env.h"
 #include "platform/events.h"
 #include "platform/glcount.h"
+#include "platform/glrelay.h"
 #include "platform/hostfs.h"
 
 #include <algorithm>
@@ -99,6 +100,7 @@ struct PlayState::BenchRun {
     // runs inside it, outside any frame the pacer measures) and the frame after
     double applyMs = 0.0, switchMs = 0.0, settleMax = 0.0, settleSum = 0.0;
     std::vector<double> work;
+    std::uint64_t relay0[6] = {};   // the render thread's totals at the measure's start (`platform/glrelay.h`)
     std::vector<double> gpu;   // the renderer's GPU time a frame, where it has a timer (`gpuFrameMs`)
     std::map<std::string, double> sections;
     // the run's own settings, every step's start
@@ -151,7 +153,12 @@ void PlayState::benchProbeDir(const std::string& dir, const char* what) {
     std::size_t bytes = 0;
     int files = 0;
     t = clockMs();
+    // (a file past 16 MB is left out: the remaster's pack ARCHIVE, 452 MB on the
+    // Vita, read whole here took the console's heap - std::bad_alloc, the run
+    // ended two seconds in, 2026-12-18)
+    constexpr long long kWholeReadMax = 16LL << 20;
     for (std::size_t k = pick.size() > 10 ? pick.size() - 10 : 0; k < pick.size(); ++k) {
+        if (omk::fileSize(pick[k]) > kWholeReadMax) continue;
         bytes += omk::readWholeFile(pick[k]).size();
         ++files;
     }
@@ -389,6 +396,9 @@ void PlayState::benchFrame(double workMs) {
         b.measuring = true;
         b.left = opt.benchMeasure;
         if (omk::envOn("OMK_GL_COUNT")) omk::glCount().start(omk::glCountClock);
+        const auto& r = omk::glRelay();
+        const std::uint64_t now[6] = {r.frames, r.busyUs, r.swapUs, r.waitSwapUs, r.syncs, r.syncUs};
+        std::copy(now, now + 6, b.relay0);
         return;
     }
     // the step measured: its line
@@ -429,6 +439,17 @@ void PlayState::benchFrame(double workMs) {
         }
         if (const std::string note = world_ ? world_->benchNote() : std::string(); !note.empty())
             b.say("step %zu drawn with: %s", b.at + 1, note.c_str());
+        // THE RENDER THREAD (`OMK_GL_RELAY=1`): its own frame, beside the
+        // game thread's work above - both must fit the frame
+        if (const auto& r = omk::glRelay(); r.on) {
+            const double fr = static_cast<double>(r.frames - b.relay0[0]);
+            if (fr > 0)
+                b.say("step %zu render thread: %.0f frames; a frame %.2f ms in its GL calls, %.2f of them the swap's; "
+                      "the game's thread waited %.2f ms for the swap before and %.2f ms for %.1f calls",
+                      b.at + 1, fr, (r.busyUs - b.relay0[1]) / fr / 1e3, (r.swapUs - b.relay0[2]) / fr / 1e3,
+                      (r.waitSwapUs - b.relay0[3]) / fr / 1e3, (r.syncUs - b.relay0[5]) / fr / 1e3,
+                      (r.syncs - b.relay0[4]) / fr);
+        }
         // THE PASS: where it ended. Two runs under `OMK_BENCH_FIXED=1` that
         // print the same line measured the same frames
         const std::uint32_t pass = benchPassHash();

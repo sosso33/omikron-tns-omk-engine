@@ -60,6 +60,8 @@ void PlayState::remasterSetup() {
             for (const char* sub : {"/pack", "/full/pack"})
                 if (presetPack.empty() && omk::hostfs::isDirectory(preset + sub)) presetPack = preset + sub;
             if (omk::hostfs::isDirectory(preset + "/grades")) presetGrades = preset + "/grades";
+            // the Vita's films, H.264 by name (`remasterFilmMp4`)
+            if (omk::hostfs::isDirectory(preset + "/films")) remasterFilmDir_ = preset + "/films";
             std::printf("remaster: %s - the preset: texture pack %s, bloom %s, grades %s, water %s, body light %s, "
                         "fx light %s, relief %s, ao %s, floors %s, wet %s, rain3d %s, mist %s, smooth %s (a specific flag or key beats each)\n", preset.c_str(),
                         presetPack.empty() ? "none found" : presetPack.c_str(),

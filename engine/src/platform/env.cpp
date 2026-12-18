@@ -69,6 +69,7 @@ constexpr const char* kSwitches[] = {
     "OMK_GL1_PER_CORNER",       // GL1: every draw submitted corner by corner, not in the original's shape (--gl1-per-corner)
     "OMK_GL1_WINDOW",           // =WxH GL1: the window opened at that size instead of the frame's - the scaled present (engine: gl1 window fit)
     "OMK_GLES_GPU_WAIT",        // =1 GLES: a glFinish before the swap, its wait taken as the frame's GPU time - for a GL with no timer (the Vita)
+    "OMK_GLES_GRADE_PRESENT",   // GLES: the city grade in the present pass, as the Vita draws it, not the post pass (engine: gles grade present)
     "OMK_GLES_LADDER",          // GLES on the Switch: GPU timestamps per pass - shadow, reflection, draws, post, present - said every 60 frames; =2 a glFinish before each, the work done rather than taken (todo/deko3d.md)
     "OMK_GLES_LIGHT_CHUNK",     // GLES: the side, game units, a lit batch is cut to for its lights (0: whole; todo/optimization.md step 40)
     "OMK_GLES_LIGHT_SLACK",     // GLES: the lights a sent list may hold beyond a draw's own and be kept (todo/optimization.md step 40)
@@ -79,6 +80,7 @@ constexpr const char* kSwitches[] = {
     "OMK_GLES_WINDUMP",         // =<path> GLES: the window's own picture written on the last frame (engine: gles overlay)
     "OMK_GL_COUNT",             // =1 the Vita's bench: the submit's time split between OMK, vitaGL and libgxm (platform/glcount.h); it slows the frame
     "OMK_GL_FLUSH",             // =N GLES hands its commands to the GPU (glFlush) every N draws - an instrument
+    "OMK_GL_RELAY",             // =1 the Vita: the GL calls queued and made on a render thread of their own, from the first swap (backends/vita/glrelay_vita.cpp); never with OMK_GL_COUNT
     "OMK_GPU_PRESENT_STATS",    // log: the GPU present's counts every 30 frames (engine: gpu present)
     "OMK_GPU_TIMES",            // Vulkan: the GPU's time per pass (shadow, reflection, scene, post), every 60 frames
     "OMK_GRADE",                // =<file.cube> run_vulkan: the remaster's grade (engine: bloom and grade)

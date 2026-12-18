@@ -168,7 +168,9 @@ bool readBlocks(const std::string& path, const Texture& t, bool light, PackBlock
     // remaster audit's item 7)
     const bool astcSlot = path.size() >= 10 && path.compare(path.size() - 10, 10, ".astc.ktx2") == 0;
     if (f.astc != astcSlot) { why = "not the codec its name says"; return false; }
-    if (!f.astc && (light ? k.vkFormat != kVkBc4Unorm : k.vkFormat != kVkBc7Unorm)) { why = "the wrong block format"; return false; }
+    // (a colour BC7, or the Vita pack's BC1 / BC3 - `omktexpack.py vita`)
+    const bool colourBc = k.vkFormat == kVkBc7Unorm || k.vkFormat == kVkBc1RgbaUnorm || k.vkFormat == kVkBc3Unorm;
+    if (!f.astc && (light ? k.vkFormat != kVkBc4Unorm : !colourBc)) { why = "the wrong block format"; return false; }
     if (!powerOfTwoFactor(k.w, t.width) || !powerOfTwoFactor(k.h, t.height)) { why = "not a power of two of the original"; return false; }
     z.vkFormat = k.vkFormat; z.w = k.w; z.h = k.h;
     z.levels = std::move(k.levels);
@@ -185,7 +187,10 @@ bool blockPixels(const std::string* path, const Texture& t, bool light, std::vec
     if (!readBlocks(*path, t, light, z, why)) return false;
     if (z.levels.empty() || blockFormat(z.vkFormat).astc) { why = "no BC level to decode"; return false; }
     const std::span<const std::uint8_t> l(z.bytes.data() + z.levels[0].first, z.levels[0].second);
-    if (!(light ? decodeBc4(l, z.w, z.h, px) : decodeBc7(l, z.w, z.h, px))) { why = "its blocks cut short"; return false; }
+    const bool decoded = light ? decodeBc4(l, z.w, z.h, px)
+                       : z.vkFormat == kVkBc1RgbaUnorm ? decodeBc1(l, z.w, z.h, px)
+                       : z.vkFormat == kVkBc3Unorm ? decodeBc3(l, z.w, z.h, px) : decodeBc7(l, z.w, z.h, px);
+    if (!decoded) { why = "its blocks cut short"; return false; }
     w = z.w; h = z.h;
     return true;
 }
@@ -217,7 +222,7 @@ bool TexturePack::open(const std::string& dir) {
     normals_.clear();
     for (auto& c : ktx_) for (auto& m : c) m.clear();
     {
-        std::lock_guard<std::mutex> lk(m_);
+        ScopedLock lk(m_);
         refused_.clear();
         greyOf_.clear();
         parked_.clear();
@@ -240,7 +245,9 @@ bool TexturePack::open(const std::string& dir) {
         return archived ? std::string(kArchivePath) + name : dir + "/" + name;
     };
     for (const auto& name : names) {
-        // `<key>[_e|_n].<bc7|bc4|astc>.ktx2` - the block formats
+        // `<key>[_e|_n].<bc7|bc4|astc>.ktx2` - the block formats; the
+        // Vita's pack names its colours `.bc1` / `.bc3` (BC1 where every texel
+        // is opaque), in the BC slot with BC7
         if (name.size() > 21 && name.compare(name.size() - 5, 5, ".ktx2") == 0) {
             std::uint64_t k;
             if (!hexKey(name.substr(0, 16), k)) continue;
@@ -248,7 +255,9 @@ bool TexturePack::open(const std::string& dir) {
             int kind = 0;
             if (rest.compare(0, 2, "_e") == 0) { kind = 1; rest = rest.substr(2); }
             else if (rest.compare(0, 2, "_n") == 0) { kind = 2; rest = rest.substr(2); }
-            const int codec = rest == ".astc" ? 1 : (rest == ".bc7" && kind != 1) || (rest == ".bc4" && kind == 1) ? 0 : -1;
+            const int codec = rest == ".astc" ? 1 : ((rest == ".bc7" || rest == ".bc1" || rest == ".bc3") && kind == 0) ||
+                              ((rest == ".bc7" || rest == ".bc1" || rest == ".bc3") && kind == 2) ||
+                              (rest == ".bc4" && kind == 1) ? 0 : -1;
             if (codec >= 0) ktx_[codec][kind][k] = at(name);
             continue;
         }
@@ -318,7 +327,7 @@ std::vector<PackImage> TexturePack::replacements(std::span<const Texture* const>
     std::vector<std::uint64_t> keys(ts.size(), 0);
     for (std::size_t i = 0; i < ts.size(); ++i)
         if (ts[i] && ts[i]->hasPixels()) keys[i] = textureKey(*ts[i]);
-    std::unique_lock<std::mutex> lk(m_);
+    UniqueLock lk(m_);
     // a PREPARED result, when this asks for the colours: the parking asked
     // them with the normal maps as `wantNormals_` had them - dropped here for
     // a pool that takes none (GLES)
@@ -473,7 +482,7 @@ std::vector<PackImage> TexturePack::replacements(std::span<const Texture* const>
 void TexturePack::aliasGrey(const Texture& colour, const Texture& grey) {
     if (!opened_ || !colour.hasPixels() || !grey.hasPixels()) return;
     const std::uint64_t c = textureKey(colour), g = textureKey(grey);
-    std::lock_guard<std::mutex> lk(m_);
+    ScopedLock lk(m_);
     if (files_.count(c) || lights_.count(c)) greyOf_[g] = c;
 }
 
@@ -485,7 +494,7 @@ void TexturePack::prepare(std::span<const Texture* const> ts) {
     std::vector<std::uint64_t> keys(ts.size(), 0);
     for (std::size_t i = 0; i < ts.size(); ++i)
         if (ts[i] && ts[i]->hasPixels() && imageBytes(rs[i]) > 0) keys[i] = textureKey(*ts[i]);
-    std::lock_guard<std::mutex> lk(m_);
+    ScopedLock lk(m_);
     for (std::size_t i = 0; i < ts.size(); ++i) {
         if (!keys[i]) continue;
         if (parked_.count(keys[i])) { ++parkedRefs_[keys[i]]; continue; }
@@ -511,7 +520,7 @@ void TexturePack::forget(std::span<const Texture* const> ts) {
     std::vector<std::uint64_t> keys;
     for (const Texture* t : ts)
         if (t && t->hasPixels()) keys.push_back(textureKey(*t));
-    std::lock_guard<std::mutex> lk(m_);
+    ScopedLock lk(m_);
     for (const std::uint64_t k : keys)
         if (const auto pk = parked_.find(k); pk != parked_.end()) {
             if (--parkedRefs_[k] > 0) continue;   // another set's too
@@ -522,12 +531,12 @@ void TexturePack::forget(std::span<const Texture* const> ts) {
 }
 
 std::size_t TexturePack::parkedBytes() const {
-    std::lock_guard<std::mutex> lk(m_);
+    ScopedLock lk(m_);
     return parkedBytes_;
 }
 
 std::size_t TexturePack::parkedTaken() const {
-    std::lock_guard<std::mutex> lk(m_);
+    ScopedLock lk(m_);
     return parkedTaken_;
 }
 

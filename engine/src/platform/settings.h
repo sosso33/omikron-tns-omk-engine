@@ -551,6 +551,19 @@ struct RemasterPresetValue {
     const char* key;
     float value;
 };
+#if defined(__vita__)
+// THE VITA'S PRESET (2026-12-18, the reader's "branche d'abord le remaster"):
+// the textures, the grades and the films only - every strength at 0 until a
+// console run prices it (`todo/remaster.md` "The Vita's pack": the tiers). The
+// GPU was the limit there until the present pass was made lighter, and each
+// of these is another pass or a heavier scene program.
+inline constexpr RemasterPresetValue kRemasterPreset[] = {
+    {"bloom", 0.0f}, {"water", 0.0f}, {"floors", 0.0f}, {"reflections", 1.0f}, {"wet", 0.0f},
+    {"rain3d", 0.0f}, {"mist", 0.0f}, {"relief", 0.0f}, {"ao", 0.0f}, {"bodylight", 0.0f},
+    {"fxlight", 0.0f}, {"smooth", 0.0f},
+    {"preload", 0.0f},   // a thread preparing sets, and their textures pinned: unmeasured on the console
+};
+#else
 inline constexpr RemasterPresetValue kRemasterPreset[] = {
     {"bloom", 1.6f},     // 1.3 the previews'; 1.6 with the neons' (2026-10-20)
     {"water", 0.6f},     // 0.35 before the Fresnel (2026-10-20)
@@ -577,6 +590,7 @@ inline constexpr RemasterPresetValue kRemasterPreset[] = {
     // into the same process - `hostthread::drainDetached` - not the preload)
     {"preload", 15.0f},  // 25 until the measurement of 2026-10-26
 };
+#endif
 // ...and THE UPSCALE under the preset, a platform's (not the preset's
 // look): the Switch's GPU draws Anekbah's street in 92.8 ms at its own 720p,
 // 53.5 from 853x480 brought up by FSR - 2.0 gains nothing more there (the CPU

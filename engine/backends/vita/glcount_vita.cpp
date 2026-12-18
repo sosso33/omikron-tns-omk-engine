@@ -30,7 +30,14 @@ constexpr bool isDraw(const char* name) { return std::string_view(name) == "glDr
 
 }  // namespace
 
-#define OMK_COUNTED(KIND, RET, NAME, PARAMS, ARGS)                                         \
+// The GL ones (`Gl`) are the render thread's wrappers (`glrelay_vita.cpp`),
+// which time them the same way while the relay is off; here the calls under
+// vitaGL and its waits.
+#define OMK_COUNTED(KIND, RET, NAME, PARAMS, ARGS) OMK_COUNTED_##KIND(RET, NAME, PARAMS, ARGS)
+#define OMK_COUNTED_Gl(RET, NAME, PARAMS, ARGS)
+#define OMK_COUNTED_Gxm(RET, NAME, PARAMS, ARGS) OMK_COUNTED_DEF(Gxm, RET, NAME, PARAMS, ARGS)
+#define OMK_COUNTED_Wait(RET, NAME, PARAMS, ARGS) OMK_COUNTED_DEF(Wait, RET, NAME, PARAMS, ARGS)
+#define OMK_COUNTED_DEF(KIND, RET, NAME, PARAMS, ARGS)                                     \
     extern "C" RET __real_##NAME PARAMS;                                                   \
     extern "C" RET __wrap_##NAME PARAMS;                                                   \
     static_assert(std::is_same_v<decltype(__real_##NAME), decltype(NAME)>, #NAME);         \

@@ -60,6 +60,34 @@ bool decodeBc7(std::span<const std::uint8_t> blocks, int w, int h, std::vector<s
     });
 }
 
+// BC1 and BC3 through rgbcx: 16 RGBA8 texels a block, row by row (BC1's
+// three-colour blocks with their transparent texel; the Vita's pack has none)
+bool decodeBc1(std::span<const std::uint8_t> blocks, int w, int h, std::vector<std::uint8_t>& rgba) {
+    rgba.assign(static_cast<std::size_t>(std::max(w, 0)) * static_cast<std::size_t>(std::max(h, 0)) * 4, 0);
+    return eachBlock(blocks, w, h, 8, [&](const std::uint8_t* b, int x0, int y0) {
+        std::uint8_t d[64];
+        rgbcx::unpack_bc1(b, d, true);
+        for (int i = 0; i < 16; ++i) {
+            const int x = x0 + (i & 3), y = y0 + (i >> 2);
+            if (x < w && y < h)
+                std::memcpy(&rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + x) * 4], d + 4 * i, 4);
+        }
+    });
+}
+
+bool decodeBc3(std::span<const std::uint8_t> blocks, int w, int h, std::vector<std::uint8_t>& rgba) {
+    rgba.assign(static_cast<std::size_t>(std::max(w, 0)) * static_cast<std::size_t>(std::max(h, 0)) * 4, 0);
+    return eachBlock(blocks, w, h, 16, [&](const std::uint8_t* b, int x0, int y0) {
+        std::uint8_t d[64];
+        rgbcx::unpack_bc3(b, d);
+        for (int i = 0; i < 16; ++i) {
+            const int x = x0 + (i & 3), y = y0 + (i >> 2);
+            if (x < w && y < h)
+                std::memcpy(&rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + x) * 4], d + 4 * i, 4);
+        }
+    });
+}
+
 bool decodeBc4(std::span<const std::uint8_t> blocks, int w, int h, std::vector<std::uint8_t>& r) {
     r.assign(static_cast<std::size_t>(std::max(w, 0)) * static_cast<std::size_t>(std::max(h, 0)), 0);
     return eachBlock(blocks, w, h, 8, [&](const std::uint8_t* b, int x0, int y0) {

@@ -2,6 +2,7 @@
 #include "formats/bytes.h"
 #include "script/objects.h"
 #include "platform/profile.h"
+#include "platform/sync.h"
 #include "platform/threads.h"
 #include <map>
 #if OMK_THREADS
@@ -65,8 +66,8 @@ const std::vector<ObjectRecord>& noObjects() {
 
 const std::vector<ObjectRecord>& sharedObjects(const DataFs& fs) {
 #if OMK_THREADS
-    static std::mutex lock;
-    std::lock_guard<std::mutex> lk(lock);
+    static Mutex lock;   // (`platform/sync.h`: the Vita's own)
+    ScopedLock lk(lock);
 #endif
     // a map node never moves, so a reference stays good for the run
     static std::map<std::string, std::vector<ObjectRecord>>* tables =

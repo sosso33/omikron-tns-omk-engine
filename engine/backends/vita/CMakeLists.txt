@@ -112,6 +112,15 @@ if(OMK_VITA_TUNE)
                               PROPERTIES COMPILE_OPTIONS "-fno-lto")
 endif()
 
+# THE REMASTER (`engine/Makefile`'s REMASTER, `todo/remaster.md` "The Vita's
+# pack"), since 2026-12-18: the texture pack in BC1/BC3, the city grades (in the
+# present pass) and the films as H.264 - the rest of it held at 0 by the
+# Vita's preset (`settings.h` kRemasterPreset). Its frontend half is
+# `backends/remaster/`, its GLES half included by `glesrender.cpp`; the
+# modules in `src/` compile empty without it, so the engine takes it too.
+add_compile_definitions(OMK_REMASTER=1)
+file(GLOB OMK_REMASTER_SRC ${ENGINE}/backends/remaster/*.cpp)
+
 # ---- the engine: every ported source, exactly the Makefile's glob
 file(GLOB OMK_SRC ${ENGINE}/src/*/*.cpp)
 add_library(omk_engine STATIC ${OMK_SRC})
@@ -192,12 +201,13 @@ if(OMK_VITA_GAME)
     ${CMAKE_CURRENT_SOURCE_DIR}/ime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/avmovie.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp   # the submit's time split (platform/glcount.h)
+    ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_vita.cpp   # the render thread (OMK_GL_RELAY=1)
     ${ENGINE}/backends/sdl/play.cpp
     ${ENGINE}/backends/sdl/sdlfront.cpp
     ${ENGINE}/backends/sdl/playscene.cpp
     ${ENGINE}/backends/sdl/playstate.cpp
     ${ENGINE}/backends/sdl/playomkoptions.cpp   # OMK's own options pages (todo/graphics-menu.md)
-    ${ENGINE}/backends/sdl/playremaster_off.cpp   # the remaster's empty stubs (no OMK_REMASTER here)
+    ${OMK_REMASTER_SRC}   # the remaster's frontend (OMK_REMASTER, above)
     ${ENGINE}/backends/sdl/playgpu_gles.cpp
     ${OMK_HARNESS_SRC}
     ${ENGINE}/backends/sdl/playvr_off.cpp   # the VR seam's empty stubs (no OMK_VR here)
@@ -233,7 +243,7 @@ if(OMK_VITA_GAME)
     ${ENGINE}/backends/gles/glesrender.cpp)
   set_source_files_properties(${ENGINE}/backends/sdl/play.cpp
     PROPERTIES COMPILE_DEFINITIONS "main=omk_play_main")
-  target_compile_definitions(omk_vita PRIVATE OMK_GLES=1 OMK_BUILD_TAG="${OMK_VITA_TAG}")
+  target_compile_definitions(omk_vita PRIVATE OMK_GLES=1 OMK_BUILD_TAG="${OMK_VITA_TAG}" OMK_VITA_GL_RELAY=1)
   target_include_directories(omk_vita PRIVATE $ENV{VITASDK}/arm-vita-eabi/include/SDL2)
   # ...its calls, by name from the list the wrappers are made of
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/glcount_list.inl)
@@ -245,8 +255,20 @@ if(OMK_VITA_GAME)
       message(FATAL_ERROR "glcount_list.inl: no name read in: ${line}")
     endif()
   endforeach()
+  # ...and THE RENDER THREAD's (`glrelay_vita.cpp`, `OMK_GL_RELAY=1`): every GL
+  # name OMK's objects and SDL's call - a superset of the counter's GL names
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_list.inl)
+  file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_list.inl OMK_RELAY_LINES REGEX "^OMK_RELAY")
+  foreach(line IN LISTS OMK_RELAY_LINES)
+    if(line MATCHES "^OMK_RELAY\\([A-Z], [^,]+, ([A-Za-z0-9_]+),")
+      target_link_options(omk_vita PRIVATE -Wl,--wrap=${CMAKE_MATCH_1})
+    else()
+      message(FATAL_ERROR "glrelay_list.inl: no name read in: ${line}")
+    endif()
+  endforeach()
   if(OMK_VITA_TUNE)   # real objects, as printf_c99.cpp above
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp PROPERTIES COMPILE_OPTIONS "-fno-lto")
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_vita.cpp
+                                PROPERTIES COMPILE_OPTIONS "-fno-lto")
   endif()
   target_link_libraries(omk_vita omk_engine SDL2 ${OMK_VITAGL_LIBS}
     SceAudio_stub SceAudioIn_stub SceTouch_stub SceHid_stub SceMotion_stub SceRtc_stub SceAvPlayer_stub

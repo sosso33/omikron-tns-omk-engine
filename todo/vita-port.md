@@ -1386,7 +1386,95 @@ Vita and to be laid side by side between builds.
 * `args.txt` and `omk.ini` still apply under the plan: the report's "the run's
   settings" line says what was on.
 
+### The render thread (2026-12-18) - built, NOT YET RUN ON A CONSOLE
+
+The reader: *"commence le fil de rendu"*, once the bench showed the GPU under
+the CPU (`special+light`, above): the game's thread is the limit, 11-19 ms.
+The Rayman 3 port's way (`port/render/r3_render_mt.c`: a command buffer
+handed over at the present, 23.1 -> 18.8 ms on its console), made at the
+GL's edge so that NOTHING in the renderer changes:
+
+* `backends/vita/glrelay_vita.cpp`: the linker sends every GL name OMK's
+  objects and SDL's call there (`--wrap`, the names in `glrelay_list.inl`).
+  `OMK_GL_RELAY=1` (args.txt, or a plan line's `--env`) starts a thread at the
+  FIRST SWAP; from then each call is queued - its arguments by value, any
+  memory it reads copied (buffers, images to the unpack alignment, uniforms,
+  ids to delete) - or, when it returns something or writes through a pointer,
+  queued and WAITED for. One thread makes every call, in the game's order.
+  A swap waits for the one before it: one frame ahead at most.
+* The two writes through `glMapBuffer` (the depth tie's patches, the
+  stream's ring) become one queued call (`omkVitaBufferWrite`): the map's
+  memory is the render thread's to write.
+* **ONLY THE GAME THREAD'S CALLS ARE QUEUED** (its stack's range, read at
+  the start): vitaGL calls its own GL entries across its objects
+  (`glCopyTexSubImage2D` -> `glReadPixels`, and more), and the linker wraps
+  those references too - so the render thread, inside vitaGL, reached the
+  wrappers. The first console run (`vitaRun02`, 2026-12-18) queued them: a
+  second producer on a one-producer queue, a record at an odd address
+  (`vstr` data abort in `__wrap_glUniform1f`, read with `vita-parse-core`),
+  and before it the picture upside down - most likely an internal call made
+  after the frame's own (NOT proven). Any other thread now goes straight
+  through. (So `glcount_vita.cpp`'s "a call vitaGL makes to itself is not
+  redirected" holds only within one of its objects.)
+* Allowed outside the list: `vglInitExtended` (SDL's, before the thread),
+  `vglAlloc` / `vglFree` (the film decoder's, from SceAvPlayer's threads
+  already). `engine: gl relay` reads the linked objects' references and
+  holds them to the list (shown to fail: `glScissor` left out).
+* Off, each wrapper is the counter's (`glcount_vita.cpp` now times only the
+  calls under vitaGL); `OMK_GL_COUNT` refuses the relay.
+* The bench's report gains a `render thread:` line (`platform/glrelay.h`):
+  that thread's own frame in its calls (the swap's apart) and what the game's
+  thread still waited for. The log says the same every 300 frames.
+* Frames that read the GPU back wait for the queue at that call: the
+  readback, the overlay's texture memory (`vglGetTexDataPointer`, each
+  overlay frame), `glFinish` (so `OMK_GLES_GPU_WAIT` measures the backlog too).
+* The plan in `bench-plan.txt` lays each place relay off / on, and Anekbah
+  and Qalisar at 60 fps.
+
+**THE CONSOLE'S ANSWER, 2026-12-19** (`vitaRun03`, the plan above, the
+ORIGINAL mode - the bench's step - every pass the same off and on; ms of the
+game thread's work a frame, median):
+
+| place | relay off | relay on | the render thread's own |
+|---|---|---|---|
+| Anekbah standing | 17.7 | 17.4 | 1.56 |
+| Anekbah running | 14.8 | 14.6 | 1.15 |
+| Qalisar | 20.5 | 19.7 | 2.53 |
+| ARESTO14 | 11.3 | 11.3 | 0.67 |
+
+0 to 0.8 ms: since the lighter present the game never waits for the GPU
+(0.00 ms), and vitaGL's own calls are what the render thread takes - 0.7 to
+2.5 ms. The rest of `world begin..end` (3.4-8.9 ms) is OMK's own submit
+(uploads, the depth tie, the state cache). So it stays OFF by default, kept
+for the remaster's effects (the reader, 2026-12-19: "true while the game
+stays in original mode, much less in remaster mode once the other effects
+are ported"). The `--framerate 60` lines measured nothing more: the bench
+paces at 30. For 60 fps (16.7 ms of work): ARESTO14 and Anekbah running are
+under it, Anekbah standing just over, Qalisar 20 ms (its submit 8.9,
+pedestrians and traffic 4.5).
+
+Unknowns the console answers: the gain (above); whether a sleep of 20 us is what
+`sceKernelDelayThread` gives (the queue's idle and the waits poll); whether
+the overlay frames' waits eat it; any GL call made off the list at run time
+through a pointer (none found - SDL's `vglGetProcAddress` is wrapped).
+
 ## 4. Traps met while writing this
+
+* **EVERY std::mutex WAS A NO-OP ON THE CONSOLE until 2026-12-18.** libstdc++
+  reaches pthread through WEAK references, and a weak reference pulls no
+  member out of a static library: `-lpthread` linked nothing, the ELF held
+  `w pthread_mutex_lock` (value 0), `__gthread_active_p` answered 0, and every
+  lock, `lock_guard` and condition of the port did nothing. Found by the first
+  run of the remaster on a console (`vitaRun02`): the texture pack's archive
+  read by two decode workers at once through one descriptor - "not a KTX2
+  file", "a level runs past the file" - then a crash. It is also the cause of
+  the `thread_local` trap below (emutls without gthreads keeps one copy).
+  Linking pthread WHOLE (`-Wl,--whole-archive`) made the next build hang at a
+  black screen before its first log line, so it was taken out again:
+  `omk::Mutex` (`platform/sync.h`) is the kernel's lightweight mutex on the
+  Vita, and texpack, surface, lightprobe and objects take it instead of
+  `std::mutex`; `engine: gl relay` refuses a `std::` lock in any source the
+  Vita compiles.
 
 * **`thread_local` IS NOT PER THREAD on the Vita** for the kernel threads
   `omk::Threads` makes with `sceKernelCreateThread` (2026-09-26). The NEON

@@ -6,6 +6,7 @@
 #include "playstate.h"
 #include "platform/events.h"
 #include "platform/env.h"
+#include "platform/hostthread.h"
 #include "o3de/vecmath.h"
 
 #include <algorithm>
@@ -2290,9 +2291,7 @@ void PlayState::prepareSet(SetLoad& L) {
         L.stoppedAt = stage;
         return true;
     };
-#if !defined(__vita__) && !defined(macintosh)   // no std::this_thread on either
-    if (L.delayMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(L.delayMs));
-#endif
+    if (L.delayMs > 0) omk::hostthread::sleepMs(L.delayMs);   // the thread layer's (none on the classic Mac: no wait)
     if (stop(0)) return;
     auto t = clk::now();
     const auto d = omk::DataFs::readPath(L.path3do);

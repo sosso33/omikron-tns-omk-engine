@@ -43,14 +43,7 @@ void GlesRenderer::runPost() {
         }
         postW_ = rw_; postH_ = rh_;
     }
-    if (lutDirty_ && lutN_ > 1) {
-        if (!lutTex_) glGenTextures(1, &lutTex_);
-        glBindTexture(GL_TEXTURE_2D, lutTex_);
-        texParams(GL_LINEAR, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, lutN_ * lutN_, lutN_, 0, GL_RGBA, GL_UNSIGNED_BYTE, lutData_.data());
-        gpuTexture("textures", lutTex_, 4LL * lutN_ * lutN_ * lutN_);
-        lutDirty_ = false;
-    }
+    lutUpload();
     // the frame, copied out of the world target
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     glBindTexture(GL_TEXTURE_2D, postSrc_);
@@ -102,6 +95,18 @@ void GlesRenderer::runPost() {
     glEnable(GL_DEPTH_TEST);
     forgetState();
     lastEmis_ = 0;
+}
+
+// the city grade's LUT onto the GPU when it changed: the post pass's, or the
+// present's (`gradeInPresent_`)
+void GlesRenderer::lutUpload() {
+    if (!lutDirty_ || lutN_ <= 1) return;
+    if (!lutTex_) glGenTextures(1, &lutTex_);
+    glBindTexture(GL_TEXTURE_2D, lutTex_);
+    texParams(GL_LINEAR, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, lutN_ * lutN_, lutN_, 0, GL_RGBA, GL_UNSIGNED_BYTE, lutData_.data());
+    gpuTexture("textures", lutTex_, 4LL * lutN_ * lutN_ * lutN_);
+    lutDirty_ = false;
 }
 
 // THE MIRROR, THE ORIGINAL'S WAY (`sub_440D90`, 0x00440D90): the scene is
@@ -525,7 +530,7 @@ bool GlesRenderer::remasterInitUpscale() {
         // GL's 1.20 floats are fp32. `OMK_GLES_NO_HIGHP=1`, an instrument: the
         // refusal anywhere.
         bool highp = true;
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__vita__)   // (vitaGL names no precision query; the SGX's floats are 32-bit)
         GLint range[2] = {0, 0}, bits = 0;
         glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &bits);
         highp = bits > 0;
@@ -577,6 +582,12 @@ void GlesRenderer::remasterInitCodecs() {
         // GL names no BPTC (the Mac's) - its uploads fail, but every CPU step
         // the Switch's pack takes runs, for the sanitizers
         if (omk::envFlag("OMK_FORCE_BC_CODECS")) bcOk_ = true;
+#if defined(__vita__)
+        // THE VITA: S3TC - its pack's BC1 / BC3 (`omktexpack.py vita`), which
+        // the SGX samples as UBC1 / UBC3 through vitaGL's DXT1 / DXT5. Its
+        // extension string is vitaGL's own, so the codec is taken by platform.
+        bcOk_ = !omk::envFlag("OMK_NO_BLOCK_FORMATS");
+#endif
         omk::texturePack().setCodecs((bcOk_ ? omk::kCodecBc : 0u) | (astcOk_ ? omk::kCodecAstc : 0u));
         // ...and every compressed family the context NAMES, said: a format
         // named may still be decoded by the driver on the CPU (the Switch's
@@ -595,7 +606,7 @@ void GlesRenderer::remasterInitCodecs() {
             if (const char* probe = omk::envStr("OMK_UPLOAD_PROBE")) uploadProbe(probe, ext);
         }
         if (bcOk_ && omk::texturePack().active())
-            std::printf("gles: the texture pack's BC files (BC7, BC4) - %zu colours read as blocks, first\n",
+            std::printf("gles: the texture pack's BC files (BC7 or BC1/BC3, BC4) - %zu colours read as blocks, first\n",
                         omk::texturePack().blockFiles(omk::kCodecBc));
         if (astcOk_ && omk::texturePack().active())
             std::printf("gles: the texture pack's ASTC files - %zu colours read as blocks\n",
@@ -657,10 +668,14 @@ GLuint GlesRenderer::remasterDepthTexture() {
         const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
         const bool es3 = ver && std::strstr(ver, "OpenGL ES 3");
         const bool takes = es3 || (ext && (std::strstr(ext, "GL_OES_depth_texture") || std::strstr(ext, "GL_ARB_depth_texture")));
-        depthTexState_ = takes && !omk::envFlag("OMK_NO_DUST_PASS") ? 1 : -1;
+        // ...and only where a program draws the dust or the veils at all: the
+        // water variant's (`setWater`, asked before `init`) - without it the
+        // depth stays the renderbuffer every other run has (the Vita's preset)
+        depthTexState_ = takes && waterWant_ > 0.0f && !omk::envFlag("OMK_NO_DUST_PASS") ? 1 : -1;
         std::printf("gles: the world target's depth %s\n",
                     depthTexState_ > 0 ? "as a TEXTURE - the dust's screen pass reads it"
-                                       : "as a renderbuffer - the dust computed in each draw");
+                    : waterWant_ > 0.0f ? "as a renderbuffer - the dust computed in each draw"
+                                        : "as a renderbuffer - no program draws the dust");
     }
     if (depthTexState_ < 0) return 0;
     if (!depthTex_) glGenTextures(1, &depthTex_);

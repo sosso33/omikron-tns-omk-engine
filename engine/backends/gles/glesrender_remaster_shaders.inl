@@ -18,6 +18,39 @@ void main() {
     gl_Position = vec4(aPos * 2.0 - 1.0, 0.0, 1.0);
 }
 )";
+// THE CITY GRADE IN THE PRESENT PASS (`gradeInPresent_`, the Vita's): the
+// post pass's `graded` - keep the two in step - its result rounded to the 8
+// bits the post pass's target would have held, then `kPresentLightFrag`'s
+// dither; the vertex stage is `kPresentLightVert`. The same picture as the
+// post pass and the present one after the other (`engine: gles grade present`).
+constexpr const char* kPresentGradeFrag = R"(
+uniform sampler2D uPic;
+uniform sampler2D uOffset;
+uniform sampler2D uLut;
+uniform float uLutN;
+varying vec2 vTex;
+varying vec2 vCell;
+vec3 graded(vec3 c) {
+    float n = uLutN;
+    c = clamp(c, 0.0, 1.0);
+    float bs = c.b * (n - 1.0);
+    float b0 = floor(bs);
+    float b1 = min(b0 + 1.0, n - 1.0);
+    float t = bs - b0;
+    vec2 inv = vec2(1.0 / (n * n), 1.0 / n);
+    vec2 rg = c.rg * (n - 1.0) + 0.5;
+    vec3 a = texture2D(uLut, (vec2(b0 * n, 0.0) + rg) * inv).rgb;
+    vec3 b = texture2D(uLut, (vec2(b1 * n, 0.0) + rg) * inv).rgb;
+    return mix(a, b, t);
+}
+void main() {
+    vec3 c = floor(graded(texture2D(uPic, vTex).rgb) * 255.0 + 0.5) / 255.0;
+    vec3 v = clamp(c + texture2D(uOffset, vCell).rgb - 8.0 / 255.0, 0.0, 1.0);
+    vec3 n = floor(v * vec3(31.0, 63.0, 31.0) + 0.5);
+    gl_FragColor = vec4((n * vec3(8.0, 4.0, 8.0) + floor(n * vec3(0.25, 0.0625, 0.25))) / 255.0, 1.0);
+}
+)";
+
 constexpr const char* kPostFrag = R"(
 uniform sampler2D uSrc;
 uniform sampler2D uGlow;

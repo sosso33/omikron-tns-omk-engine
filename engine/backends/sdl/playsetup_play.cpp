@@ -72,7 +72,11 @@ bool PlayState::playFilm(const char* name, omk::Surface& mv, bool& skipAll, bool
         if (const auto dt = stem.rfind('.'); dt != std::string::npos) stem = stem.substr(0, dt);
         for (auto& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         std::string where;
-        const std::string mp4 = omk::vita::avFind(stem, dataRoot, where);
+        // THE REMASTER's copy first (`scripts/vita-remaster.sh`: the film
+        // pack's, larger), then the original's
+        std::string mp4 = remasterFilmMp4(stem);
+        if (!mp4.empty()) std::printf("  %s: from the remaster's films - a REMASTER feature\n", name);
+        else mp4 = omk::vita::avFind(stem, dataRoot, where);
         if (omk::vita::AvFilm* av = mp4.empty() ? nullptr : omk::vita::avOpen(mp4)) {
             std::printf("  %s: hardware decoder, %s\n", name, mp4.c_str());
             front.reopenAudio(44100, 2);

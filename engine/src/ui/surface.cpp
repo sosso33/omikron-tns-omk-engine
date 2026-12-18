@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "formats/bytes.h"
 #include "ui/surface.h"
+#include "platform/sync.h"
 #include "platform/threads.h"
 #include "ui/overlay.h"
 #include "ui/uipack.h"
@@ -117,15 +118,15 @@ struct SpriteCache {
     long used = 0;
 };
 #if OMK_THREADS
-std::mutex g_spriteMu;
-using SpriteLock = std::lock_guard<std::mutex>;
+omk::Mutex g_spriteMu;   // (`platform/sync.h`: the Vita's own, std::mutex locking nothing there)
+using SpriteLock = omk::ScopedLock;
 #else
 struct SpriteLock { explicit SpriteLock(int) {} };   // one thread: nothing to order
 int g_spriteMu = 0;
 #endif
 std::vector<SpriteCache> g_sprites;   // a handful: the screens' big sprites
 long g_spriteTick = 0;
-thread_local bool t_spriteFilling = false;
+omk::ThreadLocal<bool> t_spriteFilling;   // (`platform/sync.h`: no `thread_local` outside the layer)
 
 // A fingerprint of a rectangle's pixels: the 64-bit FNV-1a hash, fed one
 // 565 word at a time. Its two constants are the published ones
@@ -182,8 +183,8 @@ void rows(int dw, int dh, const std::function<void(std::size_t, std::size_t)>& b
 
 }  // namespace
 
-bool WrittenLayer::beginCapture() { const bool was = t_spriteFilling; t_spriteFilling = true; return was; }
-void WrittenLayer::endCapture(bool was) { t_spriteFilling = was; }
+bool WrittenLayer::beginCapture() { const bool was = t_spriteFilling.get(); t_spriteFilling.get() = true; return was; }
+void WrittenLayer::endCapture(bool was) { t_spriteFilling.get() = was; }
 
 void WrittenLayer::keep(const Surface& overBlack, const Surface& overWhite) {
     w_ = overBlack.w; h_ = overBlack.h;
@@ -247,7 +248,7 @@ bool blt(Surface& dst, Rect dr, const Surface& src, Rect sr,
 
     // ---- THE STRETCHED-SPRITE CACHE (above) -------------------------------
     if (keySrc && !keyDest && (sw != dw || sh != dh) && static_cast<long>(dw) * dh >= kBigBlitPixels &&
-        !t_spriteFilling) {
+        !t_spriteFilling.get()) {
         const std::uint64_t srcHash = rectHash(src, sr);
         SpriteLock lock(g_spriteMu);
         ++g_spriteTick;
@@ -297,11 +298,17 @@ bool blt(Surface& dst, Rect dr, const Surface& src, Rect sr,
     // library call. Per pixel, the start menu scaled to 960x544 spends ~360 ms
     // a frame in them on the console. The same expressions, evaluated once per column
     // instead of once per pixel, so the output is byte-identical.
-    thread_local std::vector<int> colNear, colX0, colX1, colWx;
+    struct Cols { std::vector<int> near, x0, x1, wx; };
+    static omk::ThreadLocal<Cols> tCols;   // a copy a thread (`platform/sync.h`)
+    Cols& cols = tCols.get();
+    std::vector<int>& colNear = cols.near;
+    std::vector<int>& colX0 = cols.x0;
+    std::vector<int>& colX1 = cols.x1;
+    std::vector<int>& colWx = cols.wx;
     colNear.resize(static_cast<std::size_t>(dw));
     for (int x = 0; x < dw; ++x) colNear[static_cast<std::size_t>(x)] = sw == dw ? x : x * sw / dw;
     // the CALLER's tables, by reference: inside a row run on a pool worker the
-    // `thread_local` names would be THAT thread's copies, empty
+    // per-thread copies would be THAT thread's, empty
     const std::vector<int>& nearCol = colNear;
     const std::vector<int>& x0Col = colX0;
     const std::vector<int>& x1Col = colX1;
@@ -355,8 +362,10 @@ bool blt(Surface& dst, Rect dr, const Surface& src, Rect sr,
                 // the quantisation folded into this pass (a division per
                 // source pixel, not per output one), so the vertical loop
                 // below is plain int32 arithmetic the compiler vectorises
-                // this runner's own (a pool worker's thread_local is its own)
-                thread_local std::vector<std::int32_t> hr;
+                // this runner's own (`omk::ThreadLocal`: a copy a pool worker -
+                // on the Vita too, where a `thread_local` is one for all)
+                static omk::ThreadLocal<std::vector<std::int32_t>> tHr;
+                std::vector<std::int32_t>& hr = tHr.get();
                 hr.resize(static_cast<std::size_t>(n) * 3 * dw);
                 for (int k = 0; k < n; ++k) {
                     const std::uint16_t* row = &src.px[static_cast<std::size_t>(sr.top + first + k) * src.w + sr.left];

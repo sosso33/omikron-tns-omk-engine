@@ -1597,7 +1597,7 @@ private:
     void linkSpecials();
     void dropSpecials();
     GLuint presentLight_ = 0, presentCopy_ = 0, offset_ = 0;
-    struct LightLoc { GLint dst = -1, pic = -1, offset = -1, picSize = -1, texSize = -1; } lightLoc_, copyLoc_;
+    struct LightLoc { GLint dst = -1, pic = -1, offset = -1, picSize = -1, texSize = -1; } lightLoc_, copyLoc_, gradeLoc_;
     void initLightPresent();
 
     // THE DRAW-STATE CACHE (todo/optimization.md step 17). Setting every piece
@@ -1727,6 +1727,17 @@ private:
     std::string bloomFrag_, bloomFragX_; // the variants' fragment sources (plain, enhanced), kept for `link`
     GLint  postLoc_[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // uSrc .. uLutN, uHalo, uHaloTex, at link
     GLuint postProg_ = 0, postSrc_ = 0, glowTex_[2] = {0, 0}, glowFbo_[2] = {0, 0}, lutTex_ = 0;
+    // THE GRADE IN THE PRESENT PASS (`kPresentGradeFrag`): the Vita's, where
+    // the post pass's copy is vitaGL's `glReadPixels` - a stall of the GPU - and
+    // its full-screen pass another of the passes the bench priced at ~10 ms.
+    // `OMK_GLES_GRADE_PRESENT=1` takes it anywhere (the Mac's test). The
+    // readback (`readback`) is then UNGRADED: a frame the CPU composes shows
+    // the shipped colours.
+    bool   gradeInPresent_ = false;
+    bool   gradeLeft_ = false;          // this frame's grade left to the present by `end`
+    GLuint presentGrade_ = 0;
+    GLint  gradeLut_ = -1, gradeLutN_ = -1;
+    void   lutUpload();
     int    lutN_ = 0;
     int    postW_ = 0, postH_ = 0;
     std::vector<unsigned char> lutData_;
@@ -1924,6 +1935,9 @@ GlesRenderer::~GlesRenderer() {
     if (posed_) glDeleteProgram(posed_);
     dropSpecials();
     for (const GLuint p : {presentLight_, presentCopy_}) if (p) glDeleteProgram(p);
+#if OMK_REMASTER
+    if (presentGrade_) glDeleteProgram(presentGrade_);
+#endif
     if (offset_) deleteTextures(1, &offset_);
     for (auto& [g, nb] : nrmVbo_) deleteBuffers(1, &nb.id);
     if (shTex_) deleteTextures(1, &shTex_);
@@ -2587,7 +2601,26 @@ void GlesRenderer::initLightPresent() {
     };
     presentLight_ = link(kPresentLightVert, kPresentLightFrag, {{0, "aPos"}});
     presentCopy_ = link(kPresentLightVert, kPresentCopyFrag, {{0, "aPos"}});
+#if OMK_REMASTER
+#if defined(__vita__)
+    gradeInPresent_ = true;
+#else
+    gradeInPresent_ = omk::envFlag("OMK_GLES_GRADE_PRESENT");
+#endif
+    if (gradeInPresent_) {
+        presentGrade_ = link(kPresentLightVert, kPresentGradeFrag, {{0, "aPos"}});
+        if (presentGrade_) {
+            gradeLut_ = glGetUniformLocation(presentGrade_, "uLut");
+            gradeLutN_ = glGetUniformLocation(presentGrade_, "uLutN");
+        }
+        std::printf("gles: the city grade in the present pass %s\n",
+                    presentGrade_ ? "linked" : "did not link - the post pass grades");
+    }
+#endif
     if (presentLight_) locs(presentLight_, lightLoc_);
+#if OMK_REMASTER
+    if (presentGrade_) locs(presentGrade_, gradeLoc_);
+#endif
     if (presentCopy_) locs(presentCopy_, copyLoc_);
     std::printf("gles: the lighter present pass %s, the plain copy %s\n", presentLight_ ? "linked" : "did not link",
                 presentCopy_ ? "linked" : "did not link");
@@ -2868,13 +2901,24 @@ GlesRenderer::Uploaded GlesRenderer::uploadOne(const Texture& s, PackImage* rep,
     // THE MIP CHAIN (trilinear): GLES2 builds one only for a power-of-two
     // texture, which is every one the engine repeats - a clamped one keeps
     // bilinear, as said above for its addressing
-    const bool mips = filter_ >= 2 && repeat;
+    // ...and ON THE VITA a pack's blocks keep their own chain at any filter:
+    // a replacement 2x the original drawn at the original's density reads
+    // its level 1 - without the chain it shimmers, and the SGX fetches four
+    // times the texels it shows (the nearest level, bilinear in it: the
+    // original's look, whose texels were the size they are drawn)
+#if defined(__vita__)
+    const bool packChain = blocks && repeat;
+#else
+    const bool packChain = false;
+#endif
+    const bool mips = (filter_ >= 2 || packChain) && repeat;
     const GLint f = filter_ ? GL_LINEAR : GL_NEAREST;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : f);
+    const GLint fm = filter_ >= 2 ? GL_LINEAR_MIPMAP_LINEAR : filter_ ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? fm : f);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-    if (mips && anisoOn_ > 1)
+    if (filter_ >= 2 && mips && anisoOn_ > 1)
         glTexParameterf(GL_TEXTURE_2D, kGlTextureMaxAnisotropy, static_cast<GLfloat>(anisoOn_));
     if (blocks) {
         // its own chain, nothing generated - and no mip in the filter where
@@ -2982,11 +3026,20 @@ void GlesRenderer::setTextures(std::span<const Texture> t) {
 // place. The GPU may still be reading that buffer: a tie patch touches only
 // its own batch's range, which this frame has not submitted yet, and last
 // frame's scene has been kicked.
+#if OMK_VITA_GL_RELAY
+// the map, the copy and the unmap as ONE call, so the render thread makes it in
+// its turn (`backends/vita/glrelay_vita.cpp`) - the memory a map hands out is
+// that thread's to write, not the game's
+extern "C" void omkVitaBufferWrite(unsigned target, std::size_t offset, std::size_t size, const void* data);
+#endif
 static void patchArrayBuffer(std::size_t offset, std::size_t size, const void* data) {
     ++g_glesFrame.patches;
     ++g_glesPatchesWindow;
     if (g_glesInTie) ++g_glesTiePatchWindow;
-#if defined(__vita__)
+#if OMK_VITA_GL_RELAY
+    omkVitaBufferWrite(GL_ARRAY_BUFFER, offset, size, data);
+    return;
+#elif defined(__vita__)
     if (void* base = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY)) {
         std::memcpy(static_cast<unsigned char*>(base) + offset, data, size);
         glUnmapBuffer(GL_ARRAY_BUFFER);
@@ -3019,7 +3072,10 @@ bool GlesRenderer::streamToRing(const Geometry* g, Vbo& vb) {
     const std::size_t base = static_cast<std::size_t>(ringRegion_) * kRingCorners + ringUsed_;
     glBindBuffer(GL_ARRAY_BUFFER, ring_);
     ds_.attrBuf = 0;                                // the draws re-point their attributes
-#if defined(__vita__)
+#if OMK_VITA_GL_RELAY
+    omkVitaBufferWrite(GL_ARRAY_BUFFER, base * sizeof(GpuVert), n * sizeof(GpuVert), v.data());
+    if (false)
+#elif defined(__vita__)
     // the ring's own memory: a third the GPU finished with two frames ago
     if (void* mem = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY)) {
         std::memcpy(static_cast<unsigned char*>(mem) + base * sizeof(GpuVert), v.data(), n * sizeof(GpuVert));
@@ -4255,7 +4311,13 @@ void GlesRenderer::end() {
 #if OMK_GLES_TIMER
     ladMark(3);
 #endif
+#if OMK_REMASTER
+    // the grade alone, on a dithered frame: the present's (`gradeInPresent_`)
+    gradeLeft_ = gradeInPresent_ && presentGrade_ && lutN_ > 1 && dither_ && !(bloom_ > 0.0f && lightMapNow_);
+    if ((bloom_ > 0.0f && lightMapNow_) || (lutN_ > 1 && !gradeLeft_)) runPost();
+#else
     if ((bloom_ > 0.0f && lightMapNow_) || lutN_ > 1) runPost();
+#endif
 #if OMK_GLES_TIMER
     ladMark(4);
 #endif
@@ -4372,11 +4434,29 @@ void GlesRenderer::drawPresent(GLuint tex, int picW, int picH, int texW, int tex
     // the world's dithered picture through the lighter pass, or the bench's
     // copy (`Parts`); anything else is the general program's
     const bool world = flipY && quantise && dither_;
-    const GLuint own = !world ? 0 : parts_.copy ? presentCopy_ : parts_.light ? presentLight_ : 0;
+    GLuint own = !world ? 0 : parts_.copy ? presentCopy_ : parts_.light ? presentLight_ : 0;
+#if OMK_REMASTER
+    // ...or the city grade with that dither, where `end` left it here
+    const bool grade = world && gradeLeft_ && !parts_.copy;
+    if (grade) {
+        lutUpload();
+        own = presentGrade_;
+    }
+#endif
     const GLuint prog = own ? own : present_;
     glUseProgram(prog);
     curProg_ = prog;
+#if OMK_REMASTER
+    const LightLoc& O = own == presentCopy_ ? copyLoc_ : own == presentGrade_ ? gradeLoc_ : lightLoc_;
+    if (grade) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, lutTex_);
+        glUniform1i(gradeLut_, 2);
+        glUniform1f(gradeLutN_, static_cast<float>(lutN_));
+    }
+#else
     const LightLoc& O = own == presentCopy_ ? copyLoc_ : lightLoc_;
+#endif
     glUniform4fv(own ? O.dst : pDst_, 1, dst);
     glUniform2f(own ? O.picSize : pPicSize_, static_cast<float>(picW), static_cast<float>(picH));
     glUniform2f(own ? O.texSize : pTexSize_, static_cast<float>(texW), static_cast<float>(texH));

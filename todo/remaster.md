@@ -3188,8 +3188,43 @@ with punch-through alpha (3-colour blocks, index 3 transparent) would halve
 them - but rgbcx only USES transparent texels as an MSE trick on dark
 pixels, it does not guarantee them, so it needs an encoder of its own.
 
-**Not yet usable in the game**: the Vita build has no OMK_REMASTER (the
-switch's rule), so nothing reads this pack there. What it needs: the
+**WIRED IN, 2026-12-18** (the reader: *"branche d'abord le remaster (il y a
+également les grades et les vidéos)"*) - built, seen on the Mac, NOT YET RUN ON
+A CONSOLE:
+
+* the Vita builds with OMK_REMASTER (`backends/vita/CMakeLists.txt`), its
+  preset the textures, the grades and the films only - every strength 0
+  (`settings.h` kRemasterPreset under `__vita__`), the preload too;
+* `ux0:data/omk/remaster/` taken as `--remaster` when it is there
+  (`vita_main.cpp`, as the Quest's), SELECT switching it in play;
+  `scripts/vita-remaster.sh --pack VITA_PACK --grades G --films FILM_PACK`
+  lays it out under `engine/build/vita-remaster/remaster/`: `pack/pack.omkp`
+  (the 1255 colours in one archive, 310 MB - the console opens a file in
+  15 ms; the light maps left out), `grades/` (3.7 MB), `films/` (33 MB);
+* the pack's `.bc1` / `.bc3` indexed in the BC slot beside BC7
+  (`texpack.cpp`), decoded on the CPU where pixels are wanted (`decodeBc1/3`),
+  uploaded as DXT1 / DXT5 (`uploadBlocks`), and ON THE VITA with the file's
+  own mip chain at any filter (`uploadOne`: a 2x replacement at the
+  original's density reads its level 1);
+* THE GRADE IN THE PRESENT PASS (`kPresentGradeFrag`, `gradeInPresent_`):
+  the post pass's copy is vitaGL's `glReadPixels` - a stall - and its pass a
+  full screen more; folded into the lighter dither, the post pass's picture
+  within one 565 step on 0.02% of the bytes (`engine: gles grade present`).
+  Its readback is ungraded (a CPU-composed frame shows the shipped colours);
+* THE FILMS, H.264 at 640x480 from the film pack's 1280x960 MPEG-1, found by
+  the original's key, played by the hardware decoder from
+  `<remaster>/films/<STEM>.mp4` (`remasterFilmMp4`) before the original's;
+* the world target's depth stays a renderbuffer where no program draws the
+  dust (no water variant) - it had become a texture under any remaster;
+* the Mac draws Anekbah from the archive through S3TC (`OMK_FORCE_BC_CODECS=1`).
+
+To learn on the console: the upload time of a city's BC textures (vitaGL
+re-allocates a chain at each level it is handed), the GPU time with them
+(the bench: 512 textures read at their level), the films' CPU conversion at
+4x the pixels, the memory (CDRAM), and the new present program's first link
+(not in the precompiled cache: it needs `libshacccg.suprx` once).
+
+What was planned before it: What it needs: the
 texture pack and the KTX2 reader in the Vita's build without the rest of
 the remaster; GLES's upload of BC1/BC3/BC4 through vitaGL's
 `glCompressedTexImage2D` (`GL_COMPRESSED_RGB_S3TC_DXT1_EXT`,

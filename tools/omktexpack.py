@@ -36,11 +36,11 @@ two each way, the key the engine's `textureKey` (engine/src/o3de/texpack.h).
                                                   antialiasing super-resolved for the rest ->
                                                   ROOT/fonts/pack (`omk-play --font-pack`, or
                                                   the --remaster preset's ROOT/fonts/pack)
-    omktexpack.py vita    ROOT --from PACK [--max 512] [--light-max 256] [--jobs N]
+    omktexpack.py vita    ROOT --from PACK [--max 512] [--light-max 256] [--normal-max 256] [--jobs N]
                                                   the PS VITA's pack: PACK's colours as DXT1/DXT5
                                                   and its light maps as BC4, in KTX2, capped to
-                                                  what a 960x544 screen uses -> ROOT/pack (no
-                                                  normal maps); see cmd_vita
+                                                  what a 960x544 screen uses, its normal maps
+                                                  as DXT too -> ROOT/pack; see cmd_vita
     omktexpack.py films   ROOT --bin PATH [--model M] [--q Q]
                                                   the FILM PACK (engine/src/platform/filmpack.h):
                                                   the three FLIS films' frames (ffmpeg) upscaled
@@ -1094,7 +1094,7 @@ def cmd_compress(pack, codec, astcenc, block, jobs):
         sys.exit(f"{len(failed)} failed")
 
 
-def cmd_vita(src, root, colour_max, light_max, jobs):
+def cmd_vita(src, root, colour_max, light_max, normal_max, jobs):
     """The PS VITA's pack: SRC (a desktop pack/, its PNGs) -> ROOT/pack, DXT
     in KTX2 at a resolution the console can use (todo/remaster.md "The Vita's
     pack"). Its GPU (SGX543MP4+, sceGxm) samples UBC1..5 and neither BC7 nor
@@ -1105,8 +1105,11 @@ def cmd_vita(src, root, colour_max, light_max, jobs):
         LESS than the 256 KB the port holds today for a 256 RGBA8 original
       * a light map: at most LIGHT_MAX (256 - a glow mask is low-frequency),
         BC4 - <key>_e.bc4.ktx2
-      * the normal maps: NOT made - per-pixel lighting is outside the Vita's
-        remaster (its frame has no room for it)
+      * a normal map: at most NORMAL_MAX (256), as a colour - BC3 with its
+        height in alpha, BC1 where the height is flat - <key>_n.bc1.ktx2 /
+        <key>_n.bc3.ktx2. Made since 2026-12-18 (the reader: one pack with
+        everything, so the card is copied once); no strength of the Vita's
+        preset reads them yet, and GLES draws no relief
     The levels above the cap are dropped from the full image's own 2x2 chain
     (`tex_encode --max`), so a replacement stays the original's size times a
     power of two. An output newer than its PNG is kept."""
@@ -1119,13 +1122,11 @@ def cmd_vita(src, root, colour_max, light_max, jobs):
     if not os.path.isdir(src):
         sys.exit(f"{src}: not a directory")
     os.makedirs(out, exist_ok=True)
-    work, kept, normals = [], 0, 0
+    work, kept = [], 0
     for name in sorted(os.listdir(src)):
         if not name.endswith(".png") or len(name) not in (20, 22):
             continue
-        if name.endswith("_n.png"):
-            normals += 1
-            continue
+        normal = name.endswith("_n.png")
         light = name.endswith("_e.png")
         pin = os.path.join(src, name)
         stem = os.path.join(out, name[:-4])
@@ -1136,13 +1137,13 @@ def cmd_vita(src, root, colour_max, light_max, jobs):
         for m in made:
             if os.path.lexists(m):
                 os.remove(m)
-        cmd = [tool, "--max", str(light_max if light else colour_max)] + \
+        cmd = [tool, "--max", str(light_max if light else normal_max if normal else colour_max)] + \
             (["bc4", pin, made[0]] if light else ["dxt", pin, stem])
-        work.append(("light" if light else "colour", cmd))
+        work.append(("light" if light else "normal" if normal else "colour", cmd))
     if not work and not kept:
         sys.exit(f"{src}: no pack PNG read - is it a pack/ directory?")
-    print(f"vita: {len(work)} files to make in {out} ({kept} up to date, {normals} normal maps left out), "
-          f"colours <= {colour_max}, light maps <= {light_max}, {jobs} at once")
+    print(f"vita: {len(work)} files to make in {out} ({kept} up to date), "
+          f"colours <= {colour_max}, light maps <= {light_max}, normal maps <= {normal_max}, {jobs} at once")
     stats, failed, done = {}, [], 0
 
     def run(w):
@@ -1166,9 +1167,12 @@ def cmd_vita(src, root, colour_max, light_max, jobs):
               + ", ".join(f"{k} x{v}" for k, v in sorted(sizes.items(), key=lambda kv: -kv[1])))
     for f, why in failed[:20]:
         print(f"  FAILED {f}: {why}")
-    for ext in (".bc1.ktx2", ".bc3.ktx2", ".bc4.ktx2"):
-        files = [n for n in os.listdir(out) if n.endswith(ext)]
-        print(f"  {ext[1:4]}: {len(files)} files, "
+    for label, test in (("bc1", lambda n: n.endswith(".bc1.ktx2") and "_n." not in n),
+                        ("bc3", lambda n: n.endswith(".bc3.ktx2") and "_n." not in n),
+                        ("bc4", lambda n: n.endswith(".bc4.ktx2")),
+                        ("normal maps", lambda n: "_n." in n and n.endswith(".ktx2"))):
+        files = [n for n in os.listdir(out) if test(n)]
+        print(f"  {label}: {len(files)} files, "
               f"{sum(os.path.getsize(os.path.join(out, n)) for n in files) / 1e6:.1f} MB")
     if failed:
         sys.exit(f"{len(failed)} failed")
@@ -1349,7 +1353,7 @@ def main(argv):
     fonts_k = 8
     film_q = 2
     codec, astcenc, astc_block = "bc", None, "6x6"
-    vita_src, colour_max, light_max = None, 512, 256
+    vita_src, colour_max, light_max, normal_max = None, 512, 256, 256
     deepbump, python, jobs, force = None, None, 3, False
     # a flag without its value, or a value that is not a number: said, with
     # the usage - not a traceback
@@ -1365,6 +1369,7 @@ def main(argv):
             elif a == "--from": vita_src = rest[i + 1]; i += 2
             elif a == "--max": colour_max = int(rest[i + 1]); i += 2
             elif a == "--light-max": light_max = int(rest[i + 1]); i += 2
+            elif a == "--normal-max": normal_max = int(rest[i + 1]); i += 2
             elif a == "--astcenc": astcenc = rest[i + 1]; i += 2
             elif a == "--astc-block": astc_block = rest[i + 1]; i += 2
             elif a == "--bin": binary = rest[i + 1]; i += 2
@@ -1399,10 +1404,10 @@ def main(argv):
     elif cmd == "vita":
         if not vita_src:
             sys.exit("vita needs --from PACK (a desktop pack/ directory)")
-        for n in (colour_max, light_max):
+        for n in (colour_max, light_max, normal_max):
             if n < 4 or n & (n - 1):
-                sys.exit("--max / --light-max: a power of two, at least 4")
-        cmd_vita(vita_src, out, colour_max, light_max, jobs)
+                sys.exit("--max / --light-max / --normal-max: a power of two, at least 4")
+        cmd_vita(vita_src, out, colour_max, light_max, normal_max, jobs)
     elif cmd == "films":
         cmd_films(out, binary, model or "realesr-animevideov3-x4", film_q)
     elif cmd == "emissive":

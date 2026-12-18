@@ -19,8 +19,6 @@
 #include <vector>
 #if OMK_THREADS
 #  include <atomic>
-#  include <mutex>
-#  include <thread>
 #  include <type_traits>
 #endif
 
@@ -40,16 +38,14 @@ constexpr int kTags = 128;
 // so 32 bits hold it on a 32-bit CPU.
 using CountValue = std::conditional_t<std::atomic<long long>::is_always_lock_free, long long, long>;
 using Count = std::atomic<CountValue>;
-#  if defined(__vita__)
-// On the Vita a `thread_local` is SHARED by the kernel threads `omk::Threads`
-// makes (`actor/pose.cpp`), so the category is the main thread's alone there:
-// a worker's blocks are counted as "worker threads" and its scopes swap
-// nothing (`memTagSwap`).
+// THE CATEGORY IS THE MAIN THREAD'S ALONE: a worker's blocks are counted as
+// "worker threads" and its scopes swap nothing (`memTagSwap`). It was a
+// `thread_local` elsewhere and this on the Vita, whose `thread_local` is one
+// copy for every thread; the reader's rule of 2026-12-18 keeps C++'s threading
+// inside the thread layer (`platform/sync.h`), and a per-thread slot cannot
+// serve an allocator hook every short job's thread calls - so this everywhere.
 int t_tag = 0;
-const std::thread::id g_main = std::this_thread::get_id();   // static init runs on main
-#  else
-thread_local int t_tag = 0;
-#  endif
+const omk::ThreadId g_main = omk::thisThread();   // static init runs on main
 #else
 using Count = long long;
 int t_tag = 0;
@@ -271,8 +267,8 @@ __attribute__((noinline)) void* counted(std::size_t n, const void* site) {
 #endif
         throw std::bad_alloc();
     }
-#if OMK_THREADS && defined(__vita__)
-    const int tag = std::this_thread::get_id() == g_main ? t_tag : workersTag();
+#if OMK_THREADS
+    const int tag = omk::thisThread() == g_main ? t_tag : workersTag();
 #else
     const int tag = t_tag;
 #endif
@@ -399,8 +395,8 @@ int memTag(const char* name) {
 }
 
 int memTagSwap(int id) {
-#if OMK_THREADS && defined(__vita__)
-    if (std::this_thread::get_id() != mem::g_main) return id;   // see mem::t_tag
+#if OMK_THREADS
+    if (omk::thisThread() != mem::g_main) return id;   // see mem::t_tag
 #endif
     const int prev = mem::t_tag;
     mem::t_tag = id;

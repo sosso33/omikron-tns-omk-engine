@@ -3,6 +3,7 @@
 #if OMK_REMASTER
 
 #include "o3de/lightprobe.h"
+#include "platform/sync.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,7 +55,7 @@ void pieces(const P& a, const P& b, const P& c, float cell, int depth, F&& add) 
 }  // namespace
 
 struct LightProbes::Near {
-    std::mutex m;
+    Mutex m;   // (`platform/sync.h`: the Vita's own)
     std::unordered_map<std::uint64_t, std::unique_ptr<std::vector<NearCell>>> lists;
 };
 
@@ -62,7 +63,7 @@ const std::vector<LightProbes::NearCell>& LightProbes::nearOf(int cx, int cy, in
     Near& nr = *near_;
     const std::uint64_t k = key(cx, cy, cz);
     {
-        std::lock_guard<std::mutex> l(nr.m);
+        ScopedLock l(nr.m);
         if (const auto it = nr.lists.find(k); it != nr.lists.end()) return *it->second;
     }
     // the window read once, outside the lock (the cells do not change after
@@ -76,7 +77,7 @@ const std::vector<LightProbes::NearCell>& LightProbes::nearOf(int cx, int cy, in
                     const Cell& e = it->second;
                     list->push_back({e.x / e.w, e.y / e.w, e.z / e.w, e.w, e.r, e.g, e.b});
                 }
-    std::lock_guard<std::mutex> l(nr.m);
+    ScopedLock l(nr.m);
     auto& slot = nr.lists[k];
     if (!slot) slot = std::move(list);
     return *slot;   // a list never moves once made: its own allocation

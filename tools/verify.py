@@ -19025,6 +19025,66 @@ def c_engine_gles_parts():
         "the specialised programs; the light present; a lit picture; pixels differing, over four frames each"
 
 
+def c_engine_gles_grade_present():
+    r"""The city grade in the PRESENT pass (`kPresentGradeFrag`, the Vita's -
+    `OMK_GLES_GRADE_PRESENT=1` anywhere) draws the post pass's picture.
+
+    On the Vita the post pass's copy of the frame is vitaGL's `glReadPixels`,
+    a stall of the GPU, and its full-screen pass costs what the bench showed a
+    pass costs there; so the grade is folded into the present, its result
+    rounded to the 8 bits the post pass's target holds. Anekbah's street with
+    a 9^3 grade that moves every channel (a synthetic one: the pack's are not
+    in the repo), the window at frame 200 both ways. NOT exact: the post pass
+    reads its copy LINEAR at interpolated centres, so a pixel on a rounding
+    edge may land one 565 step apart - 153 bytes of 2088960 with the pack's
+    ANEKBAH.cube, 346 with this one (2026-12-18, M3). Asserted: under 0.1% of the bytes, none
+    more than one step (9), and the grade really moved the picture.
+
+    SHOWN TO FAIL, 2026-12-18: the present pass taking `kPresentLightFrag`
+    (the grade dropped) - every graded byte apart.
+    """
+    import platform, subprocess, tempfile, shutil
+    if platform.system() != "Darwin":
+        return ("skipped",), ("skipped",), "the hidden GL window is the Mac's"
+    play = _play_built("play-gles")
+    if not play:
+        return ("skipped",), ("skipped",), "no GLES build here (SDL + GL) - the backend is optional"
+    tmp = tempfile.mkdtemp()
+    try:
+        grades = os.path.join(tmp, "grades"); os.makedirs(grades)
+        n = 9
+        f = lambda v: v / (n - 1.0)
+        with open(os.path.join(grades, "ANEKBAH.cube"), "w") as o:
+            o.write("LUT_3D_SIZE %d\n" % n)
+            for b in range(n):
+                for g in range(n):
+                    for r in range(n):
+                        o.write("%.6f %.6f %.6f\n" % (f(r) ** 0.8, 0.1 + 0.85 * f(g), f(b) ** 1.25))
+        shots = []
+        for env in ({}, {"OMK_GLES_GRADE_PRESENT": "1"}, "plain"):
+            w = os.path.join(tmp, "w%d.bin" % len(shots))
+            args = [play, omkpaths.data_root(), os.path.join(ROOT, "tables"), "--saves", os.path.join(tmp, "s"),
+                    "--save", os.path.join(ROOT, "traces", "save-appart.bin"), "--nofmv", "--res", "960x544",
+                    "--area", "0", "--stand", "1804,0,-6890,336", "--frames", "200"]
+            if env != "plain":
+                args += ["--grade", grades]
+            subprocess.run(args, capture_output=True, encoding="latin-1", timeout=300,
+                           env=dict(os.environ, OMK_HIDDEN_WINDOW="1", OMK_GLES_WINDUMP=w,
+                                    **(env if env != "plain" else {})))
+            shots.append(open(w, "rb").read() if os.path.exists(w) else b"")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    post, here, plain = shots
+    if not post or len(post) != len(here) or len(plain) != len(post):
+        return ("dumps", len(post), len(here), len(plain)), ("dumps", "equal", "equal", "equal"), \
+            "three runs must each leave the window's last frame"
+    diff = [abs(a - b) for a, b in zip(post, here) if a != b]
+    moved = sum(a != b for a, b in zip(post, plain))
+    return (len(diff) * 1000 < len(post), max(diff, default=0) <= 9, moved * 2 > len(post)), (True, True, True), \
+        "bytes apart under 0.1%% (%d of %d), none past one 565 step (%d), the grade moving over half the bytes (%d)" % (
+            len(diff), len(post), max(diff, default=0), moved)
+
+
 def c_engine_gles_light_cull():
     r"""The GLES backend's per-pixel lights by CHUNK draw the SAME picture
     with fewer lights a fragment (todo/optimization.md step 40).
@@ -19465,6 +19525,103 @@ def c_engine_vita_build():
     return (r.returncode, errors, vpks), (0, 0, (True, True, True)), \
         "make vita's exit status, compiler errors, and the three VPKs present " \
         "- the GAME (play.cpp on GLES + SDL2/vitaGL), the bench and the smoke test"
+
+
+def c_engine_thread_layer():
+    r"""NO C++ THREADING OUTSIDE THE THREAD LAYER (the reader's rule, asked when
+    the threads were first written and restated 2026-12-18): `std::thread`,
+    `std::mutex` and its locks, conditions, futures, `call_once`,
+    `std::this_thread` and `thread_local` only in `platform/threads.h`,
+    `threads_*.cpp`, `hostthread.h` and `sync.h`. Everything else takes
+    `omk::Threads`, `omk::Mutex` / `ScopedLock` / `UniqueLock`,
+    `omk::ThreadLocal` and `hostthread`.
+
+    Why it matters: on the PS Vita the standard library's threading does NOT
+    work - libstdc++ reaches pthread through weak references that are never
+    linked, so a `std::mutex` locks nothing and a `thread_local` is one copy
+    for every thread. The first console run of the remaster (2026-12-18) read
+    the texture pack's archive from two workers at once through such a lock;
+    linking pthread whole hung the game at a black screen. The layer's Vita
+    half is the kernel's own (`threads_vita.cpp`, `sync.h`).
+
+    Over `engine/src` and `engine/backends` (comments left out). The host
+    tools (`engine/tools`, `thread_probe` - the layer's own test) are not the
+    game. Native thread calls in a platform's entry (`pthread_create` on the
+    Switch and Android, `sceKernelCreateThread` in `backends/vita/`) are that
+    platform's own library, not C++'s, and are not counted.
+
+    SHOWN TO FAIL, 2026-12-18: an unused `std::mutex` appended to
+    `script/objects.cpp` - named; and the tree as committed (`7f23cd57`)
+    names seven: surface, lighttiles, lightprobe, profile, texpack, objects,
+    playstate.
+    """
+    import glob
+    eng = os.path.join(ROOT, "engine")
+    layer = {"src/platform/threads.h", "src/platform/sync.h", "src/platform/hostthread.h"}
+    pat = re.compile(r"std::(thread|jthread|async|future|shared_future|promise|packaged_task|call_once|once_flag|mutex|"
+                     r"recursive_mutex|timed_mutex|shared_mutex|condition_variable|condition_variable_any|lock_guard|"
+                     r"unique_lock|scoped_lock|shared_lock|counting_semaphore|binary_semaphore|latch|barrier)\b|"
+                     r"\bthis_thread\s*::|\bthread_local\b")
+    found, read = [], 0
+    for d in ("src", "backends"):
+        for f in sorted(glob.glob(os.path.join(eng, d, "**", "*"), recursive=True)):
+            if not f.endswith((".cpp", ".h", ".inl", ".mm")) or "/third_party/" in f:
+                continue
+            rel = os.path.relpath(f, eng)
+            if rel in layer or re.match(r"src/platform/threads_\w+\.cpp$", rel):
+                continue
+            read += 1
+            code = re.sub(r"/\*.*?\*/", "", open(f, encoding="utf-8", errors="replace").read(), flags=re.S)
+            code = re.sub(r"//[^\n]*", "", code)
+            code = re.sub(r'"(\\.|[^"\\])*"', '""', code)
+            if pat.search(code):
+                found.append(rel)
+    return (read > 300, found), (True, []), \
+        "sources read (%d); those using C++'s threading outside the thread layer" % read
+
+
+def c_engine_gl_relay():
+    r"""THE RENDER THREAD's list (`backends/vita/glrelay_list.inl`, todo/vita-port.md
+    "The render thread") names EVERY GL call the Vita's game makes.
+
+    With `OMK_GL_RELAY=1` each GL call of the game's thread is queued and made
+    on a thread of its own, through the linker's `--wrap`: a name the list
+    left out would go straight to vitaGL on the game's thread while the render
+    thread draws - two threads in a library that keeps no lock, the kind of
+    fault that shows as a corrupted frame once an hour. So this reads the
+    references of the LINKED objects - every OMK object of the game and SDL's
+    library - and holds them to the list. Allowed outside it, each for its
+    reason: `vglInitExtended` (SDL's, before the first swap starts the
+    thread), `vglAlloc` / `vglFree` (the film decoder's memory, called from
+    SceAvPlayer's own threads already, relay or not).
+    Builds the Vita first (`make vita`); skipped without a VitaSDK.
+
+    (The std:: locks the Vita cannot have: `engine: thread layer`.)
+
+    SHOWN TO FAIL, 2026-12-18: `glScissor` taken out of the list - named.
+    """
+    import subprocess, glob
+    eng = os.path.join(ROOT, "engine")
+    sdk = os.environ.get("VITASDK") or os.path.expanduser("~/vitasdk")
+    nm = os.path.join(sdk, "bin", "arm-vita-eabi-nm")
+    if not os.path.exists(nm):
+        return ("skipped",), ("skipped",), "no VitaSDK ($VITASDK or ~/vitasdk)"
+    r = subprocess.run(["make", "-s", "vita"], cwd=eng, capture_output=True, text=True)
+    if r.returncode != 0:
+        return ("make vita failed",), ("built",), r.stderr[-300:]
+    cm = os.path.join(eng, "build", "vita-cmake", "CMakeFiles")
+    objs = [o for d in ("omk_vita.dir", "omk_engine.dir") for o in glob.glob(os.path.join(cm, d, "**", "*.obj"), recursive=True)
+            if not o.endswith(("glrelay_vita.cpp.obj", "glcount_vita.cpp.obj"))]
+    libs = [os.path.join(sdk, "arm-vita-eabi", "lib", "libSDL2.a")]
+    used = set()
+    for f in objs + libs:
+        out = subprocess.run([nm, "-u", f], capture_output=True, text=True).stdout
+        used |= {ln.split()[-1] for ln in out.splitlines() if re.match(r"\s*U\s+(gl|vgl|egl)[A-Z]", ln)}
+    listed = set(re.findall(r"^OMK_RELAY\([A-Z], [^,]+, (\w+),",
+                            open(os.path.join(eng, "backends", "vita", "glrelay_list.inl"), encoding="utf-8").read(), re.M))
+    allowed = {"vglInitExtended", "vglAlloc", "vglFree"}
+    return (len(objs) > 100, len(used) > 50, sorted(used - listed - allowed)), (True, True, []), \
+        "the game's objects read (%d), the GL names they and SDL call (%d), those not on the relay's list" % (len(objs), len(used))
 
 
 def c_engine_3ds_build():
@@ -39089,7 +39246,8 @@ def c_engine_vita_pack():
          chain, its top two levels dropped), round trip over 25 dB; `--max
          16 bc4` 16x16; the engine's reader takes all three;
       2. `omktexpack.py vita` over the four: one .bc1, one .bc3, one _e.bc4,
-         NO normal map, and a second run makes nothing (up to date).
+         the normal map as a colour (_n.bc1 here, its height flat - since
+         2026-12-18; NONE before), and a second run makes nothing (up to date).
     SHOWN TO FAIL (2026-11-18), one at a time: the cap's loop taken out of
     tex_encode - 64x64 7 levels (part 1); the opacity test always true - the
     keyed one BC1 (parts 1 and 2).
@@ -39143,7 +39301,7 @@ def c_engine_vita_pack():
         # 2. the pack command
         root = os.path.join(tmp, "vita")
         cmd = [sys.executable, os.path.join(ROOT, "tools", "omktexpack.py"), "vita", root, "--from", src,
-               "--max", "16", "--light-max", "16", "--jobs", "2"]
+               "--max", "16", "--light-max", "16", "--normal-max", "16", "--jobs", "2"]
         r1 = subprocess.run(cmd, capture_output=True, text=True)
         made = tuple(sorted(os.listdir(os.path.join(root, "pack")))) if os.path.isdir(os.path.join(root, "pack")) else ()
         r2 = subprocess.run(cmd, capture_output=True, text=True)
@@ -39155,10 +39313,11 @@ def c_engine_vita_pack():
     want_enc = [("bc1", "16x16", 5, True, ("ok", "133", "16x16")),
                 ("bc3", "16x16", 5, True, ("ok", "137", "16x16")),
                 ("bc4", "16x16", 5, True, ("ok", "139", "16x16"))]
-    want_pack = (0, ("0000000000000001.bc1.ktx2", "0000000000000001_e.bc4.ktx2", "0000000000000002.bc3.ktx2"), 0)
+    want_pack = (0, ("0000000000000001.bc1.ktx2", "0000000000000001_e.bc4.ktx2", "0000000000000001_n.bc1.ktx2",
+                     "0000000000000002.bc3.ktx2"), 0)
     return (enc_out, pack_out), (want_enc, want_pack), \
         "the Vita's pack: BC1 when opaque, BC3 when keyed, BC4 light maps, capped by --max from the image's " \
-        "own chain, read by the engine's KTX2 reader; omktexpack vita leaves the normal maps out and keeps " \
+        "own chain, read by the engine's KTX2 reader; omktexpack vita makes the normal maps as colours " \
         "what is up to date"
 
 
@@ -53904,10 +54063,15 @@ def c_licence_headers():
     # GPU backends, `[OMK] renderer`)
     # 724: + `engine/backends/vita/benchplan.h`, `benchplan_test.cpp` (the Vita's
     # bench plan) and `tools/bench_compare.py` (its reports side by side)
+    # 733: + `engine/src/platform/glrelay.h` (the render thread's totals, for the bench).
+    # 732: + `engine/backends/vita/glrelay_vita.cpp`, `glrelay_list.inl` (the
+    # Vita's render thread, todo/vita-port.md "The render thread", 2026-12-18).
+    # 730: + `scripts/vita-remaster.sh` (the Vita's remaster laid out for its
+    # card, todo/remaster.md "The Vita's pack", 2026-12-18).
     # 729: + `engine/src/platform/glcount.h`, `glcount.cpp`, `engine/backends/vita/
     # glcount_vita.cpp`, `glcount_list.inl`, `glcount_test.cpp` (the submit's time split)
     return (authored, sorted(missing), len(vendored), mislabelled), \
-           (729, [], 10, []), \
+           (733, [], 10, []), \
            "authored source files under tools/, engine/src, engine/tools, " \
            "engine/backends and scripts/; those MISSING the SPDX tag; " \
            "vendored files in engine/third_party; and vendored files wrongly " \
@@ -56610,6 +56774,7 @@ SLOW = [
     ("engine: tie memory", c_engine_tie_memory, "todo/handoff-vita.md 2; o3de/depthtie.h"),
     ("engine: vita bench", c_engine_vita_bench, "todo/vita-port.md 0; backends/vita/bench_main.cpp"),
     ("engine: gles backend", c_engine_gles_backend, "todo/vita-port.md 0; backends/gles/glesrender.cpp"),
+    ("engine: gles grade present", c_engine_gles_grade_present, "todo/remaster.md The Vita's pack; backends/gles/glesrender.cpp"),
     ("engine: gles parts", c_engine_gles_parts, "todo/vita-port.md The bench; backends/gles/glesrender.cpp"),
     ("engine: gles state cache", c_engine_gles_state_cache, "todo/optimization.md 17; backends/gles/glesrender.cpp"),
     ("engine: door twin", c_engine_door_twin, "ASSETS 4b; o3de/settwin.h"),
@@ -56620,6 +56785,8 @@ SLOW = [
     ("engine: 3ds build", c_engine_3ds_build, "todo/3ds-port.md step 0; backends/n3ds/Makefile"),
     ("engine: switch build", c_engine_switch_build, "todo/switch-port.md S1; backends/switch/CMakeLists.txt"),
     ("engine: vita bench plan", c_engine_vita_bench_plan, "todo/vita-port.md; backends/vita/benchplan.h"),
+    ("engine: thread layer", c_engine_thread_layer, "platform/sync.h; platform/threads.h"),
+    ("engine: gl relay", c_engine_gl_relay, "todo/vita-port.md The render thread; backends/vita/glrelay_list.inl"),
     ("engine: gl count", c_engine_gl_count, "todo/vita-port.md; src/platform/glcount.h"),
     ("engine: bench replay", c_engine_bench_replay, "todo/vita-port.md; backends/sdl/playbench.cpp"),
     ("engine: vita printf", c_engine_vita_printf, "todo/vita-port.md; backends/vita/c99format.h"),
