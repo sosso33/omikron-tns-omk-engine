@@ -38,7 +38,13 @@ turns to rain and snow on the original's own cycle; the first-person look,
 the full-screen pictures scripts show, the shooting gallery's high-score
 board, shoot mode's weapon change and jump, the terminals' dossiers and the
 puzzle screens' pauses before they close are all read out of the executable
-and ported (`todo/scene-gameplay-audit.md` is the list that drove them).
+and ported (`todo/scene-gameplay-audit.md` is the list that drove them). So
+are the Mecagarde's shoot through the archives (his built-in weapon, eye and
+HUD), the way to the Sham and the reincarnation's two bodies, the start
+menu's attract film, the loading logo, the confirm dialogs and the
+keybinding pages, which rebind both the keyboard and the **pad** (every pad
+attached is read - triggers, the right stick aiming in shoot mode, a
+`gamecontrollerdb.txt` for an odd one, and InputSprocket on Mac OS 9).
 
 What the original never did is there too, and **off unless asked for**:
 anti-aliasing, trilinear filtering, fitted and mapped shadows, per-pixel
@@ -56,8 +62,9 @@ floors, walls and bodies they fall on. Every feature is its own option and
 off by default; `--remaster DIR` is a preset over them, **F10** switches
 between the original and the remaster in play, and OMK's own pages on the
 options screen write all of it back to the ini (`todo/graphics-menu.md`). It
-is compiled only where `OMK_REMASTER` is defined - the desktop viewers and
-the Quest - so the Vita, 3DS and classic Mac builds carry none of it. Beside
+is compiled only where `OMK_REMASTER` is defined - the desktop viewers, the
+Switch and the Quest (drawn in each eye) - so the Vita, 3DS and classic Mac
+builds carry none of it; the Switch gets its own tier of it (below). Beside
 it, `[Restored] weather` draws the showers the original planned and never
 shipped: Qalisar's and Lahoreh's rain, and the sand of the type-3 areas
 (`todo/restore-weather.md`, `docs/ASSETS.md` 4e).
@@ -71,17 +78,18 @@ it has been wrong twice, so trust it over this paragraph.
 
 ### Other machines
 
-The same engine runs on four other machines, each through its own backend and
+The same engine runs on five other machines, each through its own backend and
 none of it in the game code (`docs/PORTING.md` A2; the viewer reaches its host
 only through `omk::Frontend`). Each has a handoff file with its state, its
 build recipe and its traps:
 
 | machine | where it stands | read |
 |---|---|---|
-| **PS Vita** (VitaSDK, GLES2 through vitaGL) | runs on a real console from the films to the city; Anekbah's street measured at ~27-31 ms a frame, inside 30 fps | [`todo/handoff-vita-port.md`](todo/handoff-vita-port.md) |
+| **PS Vita** (VitaSDK, GLES2 through vitaGL) | runs on a real console from the films to the city; in the first release build (2026-11-18) Anekbah's street at a median 22.8 ms of simulation and drawing, 27.4 with the present, inside 30 fps. A bench replays the same frames on the console and splits the GPU's time between OMK, vitaGL and libgxm. A remaster texture pack for it is made, not yet read | [`todo/handoff-vita-port.md`](todo/handoff-vita-port.md) |
 | **Nintendo 3DS** (devkitARM, citro3d) | runs on a New 3DS into the city with its crowd, sound and touch; ~30-48 ms a frame of game, the dense street GPU-bound; optional stereoscopic 3D. In Azahar the boot reproduces the original's trace 42 of 42 and the menu is byte-identical | [`todo/handoff-3ds-port.md`](todo/handoff-3ds-port.md) |
 | **Classic Mac** — Mac OS 9 and Mac OS X 10.2-10.4 on PowerPC (Retro68 / Carbon, a fixed-function OpenGL 1.x backend) | plays on a real **iBook G3** (500 MHz, an 8 MB Rage 128, Mac OS X 10.2 and 10.3) through the Carbon build: Anekbah's street at ~100 ms a frame, a fight at ~135, with the original's own rule for fitting its textures in video memory. And on a real **iMac G3** under Mac OS 9 (400 MHz, a Rage 128 VR with OpenGL 1.1): the street at ~17 frames/s with a 50 m clip, 9-12 at 100 m, after a slab allocator under `malloc` took it from ~3 to ~20; boots byte-identical to the Mac on Mac OS 9 and Tiger in emulators; big-endian done. Being made faster step by step | [`todo/handoff-classic-mac.md`](todo/handoff-classic-mac.md) |
-| **Meta Quest 2** (Android NDK, OpenXR) | runs immersive on a Quest 2 at 72 fps: each eye drawn at the runtime's resolution, first person on the Touch controllers, the interface as a transparent layer, screens as windows fixed in the world. A prototype; the system keyboard for the name field is built, and a first play pass is next | [`todo/handoff-quest-port.md`](todo/handoff-quest-port.md) |
+| **Nintendo Switch** (devkitA64 + libnx, homebrew NRO) | runs on a real console (`make switch`): one NRO with two GPU backends, chosen on the options screen - GLES through SDL2 and Mesa, or **deko3d**, the console's native Vulkan-like API, built from the Vulkan backend. Follows the dock, carries the remaster at a Switch tier (fitted shadows, the upscale through FSR, per-pixel lighting by tiled lights under deko3d, a BC texture pack sized for the card) at the original's 30 fps; frames measured on the console pass by pass, the remaster's rain in Qalisar at ~14 ms of GPU | [`todo/switch-port.md`](todo/switch-port.md), [`todo/deko3d.md`](todo/deko3d.md) |
+| **Meta Quest 2** (Android NDK, OpenXR) | runs immersive on a Quest 2 at 72 fps: each eye drawn at the runtime's resolution, first person on the Touch controllers, the interface as a transparent layer, screens as windows fixed in the world, and since 2026-12-14 the remaster in each eye (the water, the reflecting floors, FSR). A prototype; the system keyboard for the name field is built but not yet played, and a first play pass is next | [`todo/handoff-quest-port.md`](todo/handoff-quest-port.md) |
 
 The name is not new — it is what the code has always called itself. The C++
 lives in `namespace omk`, the replica builds as `build/omk` and its viewer
@@ -265,7 +273,7 @@ OMK_ASM=~/ida/Runtime.exe.asm OMK_CLEAN=~/ida/clean python3 tools/verify.py
 ```
 
 Without it, **the 18 checks that read it report `skipped`** — naming the
-variable to set — and the rest of the suite's 633 run normally. `tools/dialog_disasm.py`
+variable to set — and the rest of the suite's 691 run normally. `tools/dialog_disasm.py`
 falls back to the committed `tables/vm_opcodes.json`, which carries the same
 VM table; `verify.py: vm table sources` asserts the two agree, 153/153 operand
 counts and 49/49 `.TAG` domains, so the fallback cannot drift unnoticed.
@@ -285,9 +293,9 @@ cd engine && make && cd ..
 engine/build/omk gamedata --tables tables
 
 # 5. check that everything the docs claim is still true
-python3 tools/verify.py --list                 # all 600, and which doc quotes each
+python3 tools/verify.py --list                 # all 691, and which doc quotes each
 python3 tools/verify.py --only "engine: cull"  # one check, seconds
-python3 tools/verify.py                        # the fast list, 245 of them
+python3 tools/verify.py                        # the fast list, 254 of them
 python3 tools/verify.py --slow --jobs 6        # all of it, six at a time — about half an hour
 ```
 
@@ -319,11 +327,13 @@ Makefile driven by `pkg-config`, Python that is standard library only, and an
 install script with Homebrew, apt, dnf and pacman branches. **The game code
 asks which machine it is on in one place only**: `engine/src/platform/`, where
 `datafs`, `threads` and `profile` choose a file API, a thread API and a clock
-for the Vita, the 3DS and classic Mac OS. Nothing else under `engine/src` has
-an operating-system `#if`; the rest lives in the backends, and the viewer's
+for the Vita, the 3DS and classic Mac OS, and `settings.h` sets the Switch's
+tier. Outside it, one platform `#if` remains under `engine/src` - the tiled
+lights' cap a pixel on the Switch (`o3de/lighttiles.h`); the rest lives in
+the backends, and the viewer's
 game code reaches its host only through `omk::Frontend`.
 
-**Desktop development is on macOS on Apple Silicon**, and the four machines
+**Desktop development is on macOS on Apple Silicon**, and the five machines
 in the table above each have their own build. **Windows and Linux desktops
 have never been tried**, so treat them as unexplored rather than supported.
 Four things are known in advance to need attention there:
@@ -356,7 +366,8 @@ build/omk-play ../gamedata ../tables       # THE GAME: movies, menu, intro,
 ```
 
 Arrows walk and turn, either Shift runs, `ENTER` advances a conversation and
-chooses a reply, any key skips a movie and `ALT` skips all three. Once he is
+chooses a reply, any key skips a movie and `ALT` skips all three; a pad works
+throughout, and the options screen rebinds it and the keyboard. Once he is
 on his feet, `TAB` opens the sneak (through the `.CTL`, so not instantly):
 `LEFT`/`RIGHT` move between the device's columns, `UP`/`DOWN` within one,
 `ENTER` opens a tab or confirms a row and its verbs. The adventure scheme's
@@ -392,6 +403,10 @@ without the instruments and the profiler, and `make hardened` with the
 standard library's bounds checks; with the instruments,
 `omk-play --profile run.prof` records a frame-by-frame profile and
 `tools/omkprof.py` reads it or serves it as a page (`todo/debug-tools.md`).
+`--bench` is the performance sweep: a plan of runs over the same frames,
+each setting measured in turn (`OMK_BENCH_STEPS`, `OMK_BENCH_VARY`), which
+the Vita and the Switch run by themselves and `tools/bench_compare.py`
+compares.
 
 And five web viewers that read the data directly rather than through the
 replica:
@@ -431,8 +446,8 @@ back-face cull done in software above a device set to cull nothing.
 what order. `engine/README.md` audits the port row by row against that list,
 and it has been wrong twice, so read it rather than any summary of it.
 
-Open questions are listed in `CLAUDE.md` §6 **with what has already been ruled
-out**, so nobody repeats a search.
+Open questions are listed in [`docs/PRACTICE.md`](docs/PRACTICE.md) §6 **with
+what has already been ruled out**, so nobody repeats a search.
 
 Two retellings sit beside the docs, and both are **derivative**: neither
 establishes anything, and where either disagrees with `docs/`, `docs/` is
@@ -449,8 +464,10 @@ right.
 
 ## How this work is done
 
-`CLAUDE.md` is the working practice, and it is worth reading before the docs.
-Its ground rules exist because ignoring each one produced a wrong result that
+`CLAUDE.md` is the working practice in its short form, and
+[`docs/PRACTICE.md`](docs/PRACTICE.md) the long one, with the same section
+numbers and the worked mistake behind each rule; both are worth reading
+before the docs. The ground rules exist because ignoring each one produced a wrong result that
 survived until something else contradicted it. The short version:
 
 * **The data is for finding, the code is for confirming.** Explore the bytes
