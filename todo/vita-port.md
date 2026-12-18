@@ -1323,8 +1323,10 @@ Vita and to be laid side by side between builds.
   The GPU is under 16.7 ms in the three places: the CPU is the limit now.
   NOT MEASURED: the frame as played with them. NOT EXPLAINED: `half` gains
   less than `special`, so the `discard`'s cost is not all per pixel.
-  STILL TO DO: the new programs' `.gxp` in `shader_cache/` - until then a
-  console without `libshacccg.suprx` keeps the general programs, and says so.
+  Their `.gxp` are in `shader_cache/` since 2026-12-18: the console's whole
+  `ux0:data/shader_cache/OMKE00001` after the bench, 23 files (the 5 already
+  carried byte-identical; some of the rest may be older sources', harmless).
+  NOT YET SEEN: a console WITHOUT `libshacccg.suprx` linking them from it.
 * **WHAT THE GPU'S FRAME IS MADE OF - the plan of 2026-12-17.**
   Three launches (Anekbah standing, Qalisar, ARESTO14), the GPU waited for,
   eight steps each: `OMK_GLES_PARTS` (words joined by `+`, read every frame)
