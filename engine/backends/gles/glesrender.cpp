@@ -374,6 +374,25 @@ void main() {
 }
 )";
 
+// THE SAME FRAGMENT STAGE, SPECIALISED (the default; `OMK_GLES_PARTS=0` off,
+// todo/vita-port.md "The bench"): `kSceneFrag` with what a DRAW already knows -
+// cut out or not, fogged or not, never grey - written into the source instead
+// of tested a pixel. The point is the opaque ones: a program holding a
+// `discard` cannot let a tile-based GPU (the Vita's SGX) drop hidden pixels
+// before shading them. Keep them in step with `kSceneFrag` by hand; strings of
+// their own, so its cached `.gxp` stays good.
+std::string sceneFragSpecial(bool cutout, bool fog) {
+    std::string f = "uniform sampler2D uTex;\n";
+    if (fog) f += "uniform float uFogStart;\nuniform float uFogEnd;\nuniform vec3  uFogColour;\n"
+                  "varying float vDepth;\n";
+    f += "varying vec2  vUV;\nvarying vec3  vCol;\nvoid main() {\n    vec4 t = texture2D(uTex, vUV);\n";
+    if (cutout) f += "    if (t.a < 0.5) discard;\n    t.rgb /= t.a;\n";
+    f += "    vec3 c = clamp(t.rgb * vCol, 0.0, 1.0);\n";
+    // (nearer than the fog's start the clamp gives 1, and the mix the colour)
+    if (fog) f += "    c = mix(uFogColour, c, clamp((uFogEnd - vDepth) / (uFogEnd - uFogStart), 0.0, 1.0));\n";
+    return f + "    gl_FragColor = vec4(c, 1.0);\n}\n";
+}
+
 // THE REMASTER'S SHADERS - the post pass, the scene programs' variants, FSR
 // (`glesrender_remaster_shaders.inl`): none without OMK_REMASTER
 #if OMK_REMASTER
@@ -437,6 +456,49 @@ void main() {
                   b5 * 8.0 + floor(b5 / 4.0));
     gl_FragColor = vec4(o / 255.0, 1.0);
 }
+)";
+
+// THE PRESENT PASS, LIGHTER (the default; `OMK_GLES_PARTS=0` off): `kPresentFrag`'s dithered
+// picture, the same to the bit, for less work a pixel.
+//   * both lookups at a plain varying: NEAREST picks the texel `floor` picked,
+//     and the matrix repeats every four pixels by itself;
+//   * the offset `trunc(t * step / 16)` is made once, in the matrix's own
+//     texture (`kOffsetBias` added), red and blue in .rb, green in .g;
+//   * `floor((v * levels + 127) / 255)` is `floor(v/255 * levels + 0.5)`: the
+//     numerator is whole, so the half it gains (127.5 / 255) crosses nothing,
+//     and leaves 0.5 / 255 for the float's error on either side.
+constexpr int kOffsetBias = 8;
+constexpr const char* kPresentLightVert = R"(
+attribute vec2 aPos;
+uniform vec4 uDst;
+uniform vec2 uPicSize;
+uniform vec2 uTexSize;
+varying vec2 vTex;         // a render target's: its picture the TOP rows, row 0 the bottom
+varying vec2 vCell;
+void main() {
+    vec2 px = vec2(aPos.x, 1.0 - aPos.y) * uPicSize;
+    vTex = vec2(px.x, uTexSize.y - px.y) / uTexSize;
+    vCell = px / 4.0;
+    gl_Position = vec4(uDst.x + aPos.x * uDst.z, uDst.y + aPos.y * uDst.w, 0.0, 1.0);
+}
+)";
+constexpr const char* kPresentLightFrag = R"(
+uniform sampler2D uPic;
+uniform sampler2D uOffset;
+varying vec2 vTex;
+varying vec2 vCell;
+void main() {
+    vec3 v = clamp(texture2D(uPic, vTex).rgb + texture2D(uOffset, vCell).rgb - 8.0 / 255.0, 0.0, 1.0);
+    vec3 n = floor(v * vec3(31.0, 63.0, 31.0) + 0.5);
+    gl_FragColor = vec4((n * vec3(8.0, 4.0, 8.0) + floor(n * vec3(0.25, 0.0625, 0.25))) / 255.0, 1.0);
+}
+)";
+// ...and the picture as it is, no dither: what the pass costs at the least
+// (`OMK_GLES_PARTS=copy`, an instrument - the picture is NOT the game's)
+constexpr const char* kPresentCopyFrag = R"(
+uniform sampler2D uPic;
+varying vec2 vTex;
+void main() { gl_FragColor = vec4(texture2D(uPic, vTex).rgb, 1.0); }
 )";
 
 // ---- THE ENHANCED PROGRAMS (`todo/enhancements.md` 6 and 7) ----------------
@@ -1421,9 +1483,9 @@ private:
         GLint setDim = -1; // the emitters' light's variant: the night
     };
     SceneLoc mainLoc_, posedLoc_;
+    static void locsOf(GLuint p, SceneLoc& L);
     GLuint curProg_ = 0;
-    const float* lastPose_ = nullptr;          // the pose `uPose` holds, per draw
-    const Geometry* lastPoseGeo_ = nullptr;    // (reset at `begin`: same pointer, new values)
+    std::uint32_t viewGen_ = 0;            // counts `setView`s
     std::uint64_t cpuPoseRev_ = 0;
     float mvp_[16] = {};
     // a rest geometry's buffer: uploaded once per revision, and which mesh
@@ -1518,6 +1580,26 @@ private:
     bool usePosed(const Draw& d) const { return d.meshPose && d.meshPoses && posed_; }
     void useProgram(GLuint p) { if (curProg_ != p) { glUseProgram(p); curProg_ = p; } }
 
+    // THE FRAME'S PARTS (`OMK_GLES_PARTS=word+word`, todo/vita-port.md "The
+    // bench"), read every frame so the bench can step through them:
+    //   special  the scene through the specialised programs (`sceneFragSpecial`)
+    //   light    the present pass's lighter dither, the same picture
+    //   copy     ...or no dither at all, and
+    //   half     the world drawn into a quarter of its pixels: two instruments,
+    //            whose pictures are wrong
+    // Unset, `special+light` - the game's; `=0` puts the general programs back.
+    struct Parts { bool special = false, light = false, copy = false, half = false; } parts_;
+    void readParts();
+    // The specialised programs: [posed * 4 + cutout * 2 + fog]
+    static constexpr std::size_t kSpecials = 8;
+    struct Special { GLuint id = 0; SceneLoc loc; } special_[kSpecials];
+    bool specialReady_ = false;
+    void linkSpecials();
+    void dropSpecials();
+    GLuint presentLight_ = 0, presentCopy_ = 0, offset_ = 0;
+    struct LightLoc { GLint dst = -1, pic = -1, offset = -1, picSize = -1, texSize = -1; } lightLoc_, copyLoc_;
+    void initLightPresent();
+
     // THE DRAW-STATE CACHE (todo/optimization.md step 17). Setting every piece
     // of state a draw needs on every draw - blend, depth mask, texture, seven
     // uniforms, four to six attributes - is real work on vitaGL for each. What
@@ -1526,7 +1608,8 @@ private:
     // `begin` and wherever GL is touched outside the submit path, so the first
     // draw after either sets everything. Uniforms are per PROGRAM, so each of
     // the two scene programs has its own. `OMK_GLES_NO_STATE_CACHE=1` turns it
-    // off, which is how `engine: gles state cache` compares the two.
+    // off, which is how `engine: gles state cache` compares the two. The
+    // specialised programs have theirs beside them.
     struct UniCache {
         bool valid = false;
         float texW = 0, texH = 0, fogStart = 0, fogEnd = 0, fog[3] = {0, 0, 0};
@@ -1548,6 +1631,10 @@ private:
         std::uint64_t streakFrame = 0;                                     // ...the lights' streaks, sent that frame
         float reflK = -1, eye[3] = {0, 0, 0}, clipY = 0;
         int reflPlane = -1;   // the quarter the floors' lookup is in: -1 unset, 0 none/first, 1 second
+        // what this program's `uPose` holds (forgotten at `begin`: the same
+        // pointer, new values), and a specialised one's camera
+        const void* pose = nullptr; const Geometry* poseGeo = nullptr;
+        std::uint32_t viewGen = 0;
     };
     struct DrawState {
         int blend = -1;                    // a `Blend`, -1 unknown
@@ -1555,6 +1642,7 @@ private:
         GLuint attrBuf = 0; int attrLayout = -1;   // 0 plain, 1 posed; -1 unknown
         int cull = -1;                     // 0 off, 1 GL_BACK, 2 GL_FRONT; -1 unknown
         UniCache uni[2];                   // [0] prog_, [1] posed_
+        UniCache special[kSpecials];       // `special_`'s
     } ds_;
     bool stateCache_ = true;
     void lightsOfDraw(const Draw& d, Vbo& vb);                       // step 40: the batch's chunks and lights
@@ -1606,6 +1694,8 @@ private:
 public:
     // for `gles_probe`: the same draws with and without the cache, in one
     // context (`engine: gles state cache`)
+    int specialsLinked() const { int n = 0; for (const Special& sp : special_) n += sp.id != 0; return n; }
+    bool lightPresentLinked() const { return presentLight_ != 0; }
     void setStateCache(bool on) { stateCache_ = on; forgetState(); }
     void lightCullStats(long out[4]) const { out[0] = litDraws_; out[1] = litWalked_; out[2] = litHanded_; out[3] = litCorners_; }
     void geometryStats(long out[3]) const {
@@ -1763,6 +1853,15 @@ private:
     long ladFrames_ = 0, ladRefl_ = 0;
 public:
     double gpuFrameMs() const override { return gpuMs_; }
+    std::string benchNote() const override {
+        if (!omk::envFlag("OMK_GLES_PARTS")) return {};
+        std::string n = specialReady_ ? "" : "(no specialised programs) ";
+        if (!presentLight_ || !presentCopy_) n += "(a present program missing) ";
+        for (const auto& [on, word] : {std::pair<bool, const char*>{parts_.special, "special"}, {parts_.light, "light"},
+                                       {parts_.copy, "copy"}, {parts_.half, "half"}})
+            if (on) n += std::string(word) + " ";
+        return n + "- the rest as the game draws";
+    }
     void timerFrameEnd();
     // shadow, reflection, the frame's draws, post-pass, present (+ the rest), total;
     // [6] the frames, [7] those with a reflection. Reset on reading.
@@ -1823,6 +1922,9 @@ GlesRenderer::~GlesRenderer() {
     for (GLuint* f : {&easuFbo_, &rcasFbo_}) if (*f) glDeleteFramebuffers(1, f);
     for (auto& [g, pv] : poseVbo_) deleteBuffers(1, &pv.id);
     if (posed_) glDeleteProgram(posed_);
+    dropSpecials();
+    for (const GLuint p : {presentLight_, presentCopy_}) if (p) glDeleteProgram(p);
+    if (offset_) deleteTextures(1, &offset_);
     for (auto& [g, nb] : nrmVbo_) deleteBuffers(1, &nb.id);
     if (shTex_) deleteTextures(1, &shTex_);
     if (shDepth_) deleteRenderbuffers(1, &shDepth_);
@@ -1832,6 +1934,54 @@ GlesRenderer::~GlesRenderer() {
     remasterRelease();
 }
 
+
+void GlesRenderer::locsOf(GLuint p, SceneLoc& L) {
+    L.mvp = glGetUniformLocation(p, "uMvp");
+    L.texSize = glGetUniformLocation(p, "uTexSize");
+    L.clock = glGetUniformLocation(p, "uShimmerClock");
+    for (int k = 0; k < 8; ++k)
+        L.wave[k] = glGetUniformLocation(p, ("uWave" + std::to_string(k)).c_str());
+    L.tex = glGetUniformLocation(p, "uTex");
+    L.cutout = glGetUniformLocation(p, "uCutout");
+    L.fogStart = glGetUniformLocation(p, "uFogStart");
+    L.fogEnd = glGetUniformLocation(p, "uFogEnd");
+    L.fogColour = glGetUniformLocation(p, "uFogColour");
+    L.pose = glGetUniformLocation(p, "uPose");
+    L.light = glGetUniformLocation(p, "uLight");
+    L.lightCount = glGetUniformLocation(p, "uLightCount");
+    L.lightBlack = glGetUniformLocation(p, "uLightBlack");
+    L.lightBase = glGetUniformLocation(p, "uLightBase");
+    L.lit = glGetUniformLocation(p, "uLit");
+    L.litBase = glGetUniformLocation(p, "uLitBase");
+    L.grey = glGetUniformLocation(p, "uGrey");
+    L.water = glGetUniformLocation(p, "uWater");
+    L.wet = glGetUniformLocation(p, "uWet");
+    L.rain = glGetUniformLocation(p, "uRain");
+    L.rippleClock = glGetUniformLocation(p, "uRippleClock");
+    L.snow = glGetUniformLocation(p, "uSnow");
+    L.wetBody = glGetUniformLocation(p, "uWetBody");
+    L.mist = glGetUniformLocation(p, "uMist");
+    L.dust = glGetUniformLocation(p, "uDust");
+    L.dustColour = glGetUniformLocation(p, "uDustColour");
+    L.veil = glGetUniformLocation(p, "uVeil");
+    L.veilColour = glGetUniformLocation(p, "uVeilColour");
+    L.streak = glGetUniformLocation(p, "uStreak");
+    L.streakN = glGetUniformLocation(p, "uStreakN");
+    L.reflInv = glGetUniformLocation(p, "uReflInv");
+    L.reflOff = glGetUniformLocation(p, "uReflOff");
+    L.reflBox = glGetUniformLocation(p, "uReflBox");
+    L.clip = glGetUniformLocation(p, "uClip");
+    L.clipY = glGetUniformLocation(p, "uClipY");
+    L.eye = glGetUniformLocation(p, "uEye");
+    L.tint = glGetUniformLocation(p, "uLightTint");
+    L.setDim = glGetUniformLocation(p, "uSetDim");
+    L.caster = glGetUniformLocation(p, "uCaster");
+    L.pl = glGetUniformLocation(p, "uPL");
+    L.plCount = glGetUniformLocation(p, "uPLCount");
+    L.shadow = glGetUniformLocation(p, "uShadow");
+    L.lightMvp = glGetUniformLocation(p, "uLightMvp");
+    L.shadowP = glGetUniformLocation(p, "uShadowP");
+}
 
 // THE SCENE PROGRAMS - the half of `init` a RELINK runs again (OMK's options
 // menu, `todo/graphics-menu.md` 3b): the default two or the ENHANCED two, with
@@ -1899,53 +2049,6 @@ bool GlesRenderer::linkScene() {
     uFogStart_  = glGetUniformLocation(prog_, "uFogStart");
     uFogEnd_    = glGetUniformLocation(prog_, "uFogEnd");
     uFogColour_ = glGetUniformLocation(prog_, "uFogColour");
-    const auto locsOf = [](GLuint p, SceneLoc& L) {
-        L.mvp = glGetUniformLocation(p, "uMvp");
-        L.texSize = glGetUniformLocation(p, "uTexSize");
-        L.clock = glGetUniformLocation(p, "uShimmerClock");
-        for (int k = 0; k < 8; ++k)
-            L.wave[k] = glGetUniformLocation(p, ("uWave" + std::to_string(k)).c_str());
-        L.tex = glGetUniformLocation(p, "uTex");
-        L.cutout = glGetUniformLocation(p, "uCutout");
-        L.fogStart = glGetUniformLocation(p, "uFogStart");
-        L.fogEnd = glGetUniformLocation(p, "uFogEnd");
-        L.fogColour = glGetUniformLocation(p, "uFogColour");
-        L.pose = glGetUniformLocation(p, "uPose");
-        L.light = glGetUniformLocation(p, "uLight");
-        L.lightCount = glGetUniformLocation(p, "uLightCount");
-        L.lightBlack = glGetUniformLocation(p, "uLightBlack");
-        L.lightBase = glGetUniformLocation(p, "uLightBase");
-        L.lit = glGetUniformLocation(p, "uLit");
-        L.litBase = glGetUniformLocation(p, "uLitBase");
-        L.grey = glGetUniformLocation(p, "uGrey");
-        L.water = glGetUniformLocation(p, "uWater");
-        L.wet = glGetUniformLocation(p, "uWet");
-        L.rain = glGetUniformLocation(p, "uRain");
-        L.rippleClock = glGetUniformLocation(p, "uRippleClock");
-        L.snow = glGetUniformLocation(p, "uSnow");
-        L.wetBody = glGetUniformLocation(p, "uWetBody");
-        L.mist = glGetUniformLocation(p, "uMist");
-        L.dust = glGetUniformLocation(p, "uDust");
-        L.dustColour = glGetUniformLocation(p, "uDustColour");
-        L.veil = glGetUniformLocation(p, "uVeil");
-        L.veilColour = glGetUniformLocation(p, "uVeilColour");
-        L.streak = glGetUniformLocation(p, "uStreak");
-        L.streakN = glGetUniformLocation(p, "uStreakN");
-        L.reflInv = glGetUniformLocation(p, "uReflInv");
-        L.reflOff = glGetUniformLocation(p, "uReflOff");
-        L.reflBox = glGetUniformLocation(p, "uReflBox");
-        L.clip = glGetUniformLocation(p, "uClip");
-        L.clipY = glGetUniformLocation(p, "uClipY");
-        L.eye = glGetUniformLocation(p, "uEye");
-        L.tint = glGetUniformLocation(p, "uLightTint");
-        L.setDim = glGetUniformLocation(p, "uSetDim");
-        L.caster = glGetUniformLocation(p, "uCaster");
-        L.pl = glGetUniformLocation(p, "uPL");
-        L.plCount = glGetUniformLocation(p, "uPLCount");
-        L.shadow = glGetUniformLocation(p, "uShadow");
-        L.lightMvp = glGetUniformLocation(p, "uLightMvp");
-        L.shadowP = glGetUniformLocation(p, "uShadowP");
-    };
     locsOf(prog_, mainLoc_);
     if (posed_) locsOf(posed_, posedLoc_);
 
@@ -1964,6 +2067,11 @@ bool GlesRenderer::linkScene() {
         if (posedLoc_.shadow >= 0) glUniform1i(posedLoc_.shadow, 2);
         glUseProgram(prog_);
     }
+    // the specialised ones, over the DEFAULT programs only: the enhanced
+    // ones and the remaster's variants have more to say a pixel
+    dropSpecials();
+    if (!enhanced && std::strcmp(sceneFrag, kSceneFrag) == 0 &&
+        std::strcmp(vScene, kSceneVert) == 0 && vPosed == vertexLightsFit(kPosedVert)) linkSpecials();
     if (enhanced) {
         pixLights_ = wantPixLights_;
         if (wantShadowMap_) {
@@ -2395,6 +2503,8 @@ bool GlesRenderer::init(int w, int h) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, bl);
     gpuTexture("textures", bayer_, 64);
 
+    initLightPresent();
+
     const float quad[8] = {0, 0, 1, 0, 0, 1, 1, 1};
     glGenBuffers(1, &quad_);
     glBindBuffer(GL_ARRAY_BUFFER, quad_);
@@ -2419,6 +2529,83 @@ bool GlesRenderer::init(int w, int h) {
     }
     ready_ = true;
     return true;
+}
+
+void GlesRenderer::readParts() {
+    const char* e = omk::envStr("OMK_GLES_PARTS");
+    // unset: the two that draw the same picture (the console's answer,
+    // 2026-12-18: 26.0 -> 7.8 ms of GPU in Anekbah); `=0` the general programs
+    const std::string words = "+" + std::string(e ? e : "special+light") + "+";
+    const auto has = [&](const char* w) { return words.find("+" + std::string(w) + "+") != std::string::npos; };
+    parts_ = {has("special") && specialReady_, has("light") && presentLight_, has("copy") && presentCopy_, has("half")};
+}
+
+void GlesRenderer::dropSpecials() {
+    for (Special& sp : special_) {
+        if (sp.id) glDeleteProgram(sp.id);
+        sp = Special{};
+    }
+    specialReady_ = false;
+}
+
+// The eight, or none: one that does not link leaves every draw on the
+// general programs. Their uniforms that never change are set here.
+void GlesRenderer::linkSpecials() {
+    const std::string posedVert = vertexLightsFit(kPosedVert);
+    specialReady_ = true;
+    for (std::size_t k = 0; k < kSpecials && specialReady_; ++k) {
+        const bool posed = k & 4u, cutout = k & 2u, fog = k & 1u;
+        if (posed && !posed_) continue;
+        Special& sp = special_[k];
+        const std::string frag = sceneFragSpecial(cutout, fog);
+        sp.id = posed ? link(posedVert.c_str(), frag.c_str(),
+                             {{kAttrPos, "aPos"}, {kAttrUV, "aUV"}, {kAttrCol, "aCol"},
+                              {kAttrPhase, "aPhase"}, {kAttrSlot, "aSlot"}, {kAttrNormal, "aNormal"}})
+                      : link(kSceneVert, frag.c_str(),
+                             {{kAttrPos, "aPos"}, {kAttrUV, "aUV"}, {kAttrCol, "aCol"}, {kAttrPhase, "aPhase"}});
+        specialReady_ = sp.id != 0;
+        if (!sp.id) break;
+        locsOf(sp.id, sp.loc);
+        glUseProgram(sp.id);
+        float wave[32];
+        for (int i = 0; i < 32; ++i) wave[i] = static_cast<float>(kShimmerWave[i]) / 255.0f;
+        for (int i = 0; i < 8; ++i) glUniform4fv(sp.loc.wave[i], 1, wave + 4 * i);
+        glUniform1i(sp.loc.tex, 0);
+    }
+    glUseProgram(prog_);
+    std::printf("gles: the specialised scene programs %s\n", specialReady_ ? "linked" : "did not link - not used");
+    if (!specialReady_) dropSpecials();
+}
+
+void GlesRenderer::initLightPresent() {
+    const auto locs = [](GLuint p, LightLoc& L) {
+        L.dst = glGetUniformLocation(p, "uDst");
+        L.pic = glGetUniformLocation(p, "uPic");
+        L.offset = glGetUniformLocation(p, "uOffset");
+        L.picSize = glGetUniformLocation(p, "uPicSize");
+        L.texSize = glGetUniformLocation(p, "uTexSize");
+    };
+    presentLight_ = link(kPresentLightVert, kPresentLightFrag, {{0, "aPos"}});
+    presentCopy_ = link(kPresentLightVert, kPresentCopyFrag, {{0, "aPos"}});
+    if (presentLight_) locs(presentLight_, lightLoc_);
+    if (presentCopy_) locs(presentCopy_, copyLoc_);
+    std::printf("gles: the lighter present pass %s, the plain copy %s\n", presentLight_ ? "linked" : "did not link",
+                presentCopy_ ? "linked" : "did not link");
+    // `quantise888Dither`'s two offsets, a cell each: the matrix centred on 0,
+    // by a channel's step (8 for five bits, 4 for six) over 16, toward zero
+    constexpr int kCentre = 8, kStep5 = 8, kStep6 = 4, kCells = 16;
+    unsigned char px[kCells * 4];
+    for (int i = 0; i < kCells; ++i) {
+        const int t = static_cast<int>(kBayer4[i]) - kCentre;
+        px[4 * i] = px[4 * i + 2] = static_cast<unsigned char>(t * kStep5 / kCells + kOffsetBias);
+        px[4 * i + 1] = static_cast<unsigned char>(t * kStep6 / kCells + kOffsetBias);
+        px[4 * i + 3] = 255;
+    }
+    glGenTextures(1, &offset_);
+    glBindTexture(GL_TEXTURE_2D, offset_);
+    texParams(GL_NEAREST, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    gpuTexture("textures", offset_, sizeof px);
 }
 
 // THE RENDER TARGET's storage, at the RENDER size - the output size times the
@@ -3189,6 +3376,7 @@ void GlesRenderer::setView(const View& view) {
         glViewport(reflSecond_ ? (rw_ + 1) / 2 : 0, y0, (rs(vw) + 1) / 2, (rh_ + 1) / 2 - y0);
     } else {
         glViewport(0, rh_ - rs(vh), rs(vw), rs(vh));
+        if (parts_.half) glViewport(0, rh_ - rs(vh), rs(vw) / 2, rs(vh) / 2);
     }
     picH_ = vh;
 
@@ -3226,6 +3414,7 @@ void GlesRenderer::setView(const View& view) {
         for (int r = 0; r < 4; ++r) mvp[c * 4 + r] = rows[r][c];   // column-major
 
     std::memcpy(mvp_, mvp, sizeof mvp_);
+    ++viewGen_;   // the specialised programs take it at their next draw
     if (posed_) {
         glUseProgram(posed_);
         glUniformMatrix4fv(posedLoc_.mvp, 1, GL_FALSE, mvp);
@@ -3271,6 +3460,7 @@ void GlesRenderer::begin(const View& view) {
         deadBufs_.clear();
     }
     ++frameNo_;
+    readParts();
     if (frameFromPresent_ != presentSeq_) { frameFromPresent_ = presentSeq_; ++frameSeq_; }
     flushEvery_ = omk::envInt("OMK_GL_FLUSH", 0);
 #if OMK_GLES_TIMER
@@ -3463,8 +3653,6 @@ void GlesRenderer::beginPass(const View& view) {
     mistOn_ = (view.mist > 0.0f || view.dust > 0.0f || view.veil > 0.0f) && mainLoc_.water >= 0;
     for (int k = 0; k < 3; ++k) waterEye_[k] = view.cam.eye[k];
 #endif
-    lastPose_ = nullptr;
-    lastPoseGeo_ = nullptr;
     forgetState();
     if (posed_) {
         glUseProgram(posed_);
@@ -3807,18 +3995,42 @@ void GlesRenderer::submit(const Draw& d) {
         g_glesFrame.tieMs += glesClockMs() - ft0;
     }
     st_.triangles += static_cast<long>(d.count / 3);
-    const SceneLoc& L = posed ? posedLoc_ : mainLoc_;
-    useProgram(posed ? posed_ : prog_);
-    if (posed && (lastPose_ != d.meshPose || lastPoseGeo_ != d.geo)) {
+    // THE FOG's two exclusions - the rule `renderer.cpp` applies for the
+    // software loop and `vkrender.cpp` for Vulkan.
+    float fs = 0.0f, fe = 0.0f;
+    if (fog_ && !(d.bucketKey & 0x2080u)) {
+        const float k = (d.bucketKey & 0x800u) ? 2.0f : 1.0f;
+        fs = fogStart_ * k;
+        fe = fogEnd_ * k;
+    }
+#if OMK_REMASTER
+    // THE MIST without the game's fog: the same batches marked -1 / -1 - no
+    // linear fog, the mist's to take (`vkrender.cpp`'s rule)
+    else if (mistOn_ && !(d.bucketKey & 0x2080u)) {
+        fs = -1.0f;
+        fe = -1.0f;
+    }
+#endif
+    // the program: the general one, or the one written for this draw's state
+    const bool special = parts_.special && !view_.grey;
+    const std::size_t sk = (posed ? 4u : 0u) + (d.cutout ? 2u : 0u) + (fe > fs ? 1u : 0u);
+    const SceneLoc& L = special ? special_[sk].loc : posed ? posedLoc_ : mainLoc_;
+    UniCache& U = special ? ds_.special[sk] : ds_.uni[posed ? 1 : 0];
+    useProgram(special ? special_[sk].id : posed ? posed_ : prog_);
+    if (special && U.viewGen != viewGen_) {
+        glUniformMatrix4fv(L.mvp, 1, GL_FALSE, mvp_);
+        glUniform1f(L.clock, view_.shimmerClock);
+        U.viewGen = viewGen_;
+    }
+    if (posed && (U.pose != d.meshPose || U.poseGeo != d.geo)) {
         buildPoseUniforms(d, *pvb);
         glUniform4fv(L.pose, static_cast<GLsizei>(pvb->meshOfSlot.size() * 4), poseUni_.data());
-        lastPose_ = d.meshPose;
-        lastPoseGeo_ = d.geo;
+        U.pose = d.meshPose;
+        U.poseGeo = d.geo;
     }
     // Every call below goes through the draw-state cache (`DrawState`): `set`
     // says whether it must be made, and counts it either way.
     const auto set = [&](bool changed) { return stateSet(changed); };
-    UniCache& U = ds_.uni[posed ? 1 : 0];
     const bool uv = U.valid;
     // THE WATER's uniforms, only with the water variant built
     if (waterWant_ > 0.0f && L.water >= 0) remasterWaterUniforms(d, L, U, uv);
@@ -3880,7 +4092,7 @@ void GlesRenderer::submit(const Draw& d) {
         U.texW = t.w; U.texH = t.h;
     }
     const int cut = d.cutout ? 1 : 0;
-    if (set(!uv || U.cutout != cut)) {
+    if (!special && set(!uv || U.cutout != cut)) {
         glUniform1i(L.cutout, cut);
         U.cutout = cut;
     }
@@ -3905,28 +4117,13 @@ void GlesRenderer::submit(const Draw& d) {
         if (!posed && lit > 0.5f && L.pl >= 0 && L.plCount >= 0) lightsOfDraw(d, vbo_[d.geo]);
     }
 
-    // THE FOG's two exclusions - the rule `renderer.cpp` applies for the
-    // software loop and `vkrender.cpp` for Vulkan.
-    float fs = 0.0f, fe = 0.0f;
-    if (fog_ && !(d.bucketKey & 0x2080u)) {
-        const float k = (d.bucketKey & 0x800u) ? 2.0f : 1.0f;
-        fs = fogStart_ * k;
-        fe = fogEnd_ * k;
-    }
-#if OMK_REMASTER
-    // THE MIST without the game's fog: the same batches marked -1 / -1 - no
-    // linear fog, the mist's to take (`vkrender.cpp`'s rule)
-    else if (mistOn_ && !(d.bucketKey & 0x2080u)) {
-        fs = -1.0f;
-        fe = -1.0f;
-    }
-#endif
-    if (set(!uv || U.fogStart != fs || U.fogEnd != fe)) {
+    // (a program written without the fog has no uniform for it)
+    if (L.fogEnd >= 0 && set(!uv || U.fogStart != fs || U.fogEnd != fe)) {
         glUniform1f(L.fogStart, fs);
         glUniform1f(L.fogEnd, fe);
         U.fogStart = fs; U.fogEnd = fe;
     }
-    if (set(!uv || U.fog[0] != fogColour_[0] || U.fog[1] != fogColour_[1] || U.fog[2] != fogColour_[2])) {
+    if (L.fogColour >= 0 && set(!uv || U.fog[0] != fogColour_[0] || U.fog[1] != fogColour_[1] || U.fog[2] != fogColour_[2])) {
         glUniform3f(L.fogColour, fogColour_[0], fogColour_[1], fogColour_[2]);
         for (int k = 0; k < 3; ++k) U.fog[k] = fogColour_[k];
     }
@@ -4172,20 +4369,31 @@ void GlesRenderer::drawPresent(GLuint tex, int picW, int picH, int texW, int tex
     glDisable(GL_BLEND);
     glClearColor(0, 0, 0, 1);   // the bands, and whatever the aspect leaves
     glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(present_);
-    curProg_ = present_;
-    glUniform4fv(pDst_, 1, dst);
-    glUniform2f(pPicSize_, static_cast<float>(picW), static_cast<float>(picH));
-    glUniform2f(pTexSize_, static_cast<float>(texW), static_cast<float>(texH));
-    glUniform1i(pFlip_, flipY ? 1 : 0);
-    glUniform1i(pDither_, dither_ ? 1 : 0);
-    glUniform1i(pQuant_, quantise ? 1 : 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, bayer_);
-    glUniform1i(pBayer_, 1);
+    // the world's dithered picture through the lighter pass, or the bench's
+    // copy (`Parts`); anything else is the general program's
+    const bool world = flipY && quantise && dither_;
+    const GLuint own = !world ? 0 : parts_.copy ? presentCopy_ : parts_.light ? presentLight_ : 0;
+    const GLuint prog = own ? own : present_;
+    glUseProgram(prog);
+    curProg_ = prog;
+    const LightLoc& O = own == presentCopy_ ? copyLoc_ : lightLoc_;
+    glUniform4fv(own ? O.dst : pDst_, 1, dst);
+    glUniform2f(own ? O.picSize : pPicSize_, static_cast<float>(picW), static_cast<float>(picH));
+    glUniform2f(own ? O.texSize : pTexSize_, static_cast<float>(texW), static_cast<float>(texH));
+    if (!own) {
+        glUniform1i(pFlip_, flipY ? 1 : 0);
+        glUniform1i(pDither_, dither_ ? 1 : 0);
+        glUniform1i(pQuant_, quantise ? 1 : 0);
+    }
+    const GLint cells = own ? O.offset : pBayer_;
+    if (cells >= 0) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, own ? offset_ : bayer_);
+        glUniform1i(cells, 1);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glUniform1i(pPic_, 0);
+    glUniform1i(own ? O.pic : pPic_, 0);
 #if !defined(__vita__)   // vitaGL has no glBlendColor; only a headset shades an eye
     if (shade_ < 1.0f) {
         glEnable(GL_BLEND);
@@ -4672,6 +4880,8 @@ bool glesRetarget(Renderer* r, int samples, int ss, float up) {
 }
 
 // the draw-state cache on or off, for a probe that compares the two
+int glesSpecials(Renderer* r) { return static_cast<GlesRenderer*>(r)->specialsLinked(); }
+bool glesLightPresent(Renderer* r) { return static_cast<GlesRenderer*>(r)->lightPresentLinked(); }
 void glesSetStateCache(Renderer* r, bool on) {
     if (auto* g = dynamic_cast<GlesRenderer*>(r)) g->setStateCache(on);
 }

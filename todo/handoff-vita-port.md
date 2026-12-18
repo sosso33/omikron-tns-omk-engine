@@ -435,9 +435,12 @@ assumed.
 `todo/vita-port.md` "The bench". Anekbah, Qalisar and ARESTO14 take 20.5-26.1
 ms a frame, which is the GPU's time; the CPU waits. So, in order:
 1. **price the GPU's frame by parts** - the present pass made a plain copy, the
-   scene's opaque program without its `discard`, the world at half size - one
-   run each on the bench, before rewriting any of them;
-2. **`-O3` in the normal build**: nothing as played in 3D, 6.4 ms off the sneak;
+   scene's opaque program without its `discard`, the world at half size.
+   **DONE 2026-12-18**: the specialised scene programs and the lighter dither
+   are the default, GPU 26.0 -> 7.8 ms in Anekbah (`vita-port.md` "The
+   bench"). Left: their `.gxp` in the shader cache, and the frame as played;
+2. **`-O3` in the normal build**: DONE 2026-12-17 - nothing as played in 3D,
+   6.4 ms off the sneak;
 3. **the sneak**: 41 ms, CPU-bound, the one place measured under 30 fps
    (`screens, hud` 27.2 ms);
 4. only once the GPU is under ~17 ms: the CPU (12-23 ms), where a submit on a

@@ -96,6 +96,8 @@ bool glesPresentSurface(Renderer*, const Surface&, int winW, int winH);
 void glesSetWindowTarget(Renderer*, unsigned fbo);
 void glesSetDepthTie(Renderer*, bool);
 void glesSetStateCache(Renderer*, bool);
+int glesSpecials(Renderer*);          // the specialised scene programs linked
+bool glesLightPresent(Renderer*);
 void glesTakeStateCalls(long out[3]);
 void glesGeometryStats(Renderer*, long out[3]);
 int glesAnisotropy(Renderer*);
@@ -922,6 +924,46 @@ int main(int argc, char** argv) {
                     en->drawsShadowMap() ? 1 : 0, differ);
         failures += !en->drawsPixelLights() || !en->drawsShadowMap() || differ != 0;
         delete en;
+    }
+
+    // ---- THE SPECIALISED PROGRAMS AND THE LIGHTER PRESENT PASS
+    // (the default) against the general ones (`OMK_GLES_PARTS=0`), to the bit.
+    // Fogged and not, as authored and with every draw cut out - the four plain
+    // programs; the bodies' four are the game's to show.
+    {
+        long differ = 0, lit = 0, shown = 0;
+        omk::Renderer* sp = nullptr;
+        for (int k = 0; k < 4; ++k) {
+            omk::View v;
+            v.cam = cam; v.cam.w = W; v.cam.h = H;
+            v.dither = true;
+            v.fog = (k & 1) != 0; v.fogStart = 300.0f; v.fogEnd = 1500.0f;
+            const auto authored = draws;
+            if (k & 2) for (auto& dr : draws) dr.cutout = true;
+            omk::envOverride("OMK_GLES_PARTS", "0");
+            const omk::Surface base = *run(*gl, v, W, H);
+            omk::envOverride("OMK_GLES_PARTS", "special+light");
+            if (!sp) sp = omk::makeGlesRenderer();
+            const omk::Surface* e = run(*sp, v, W, H);
+            if (!e) { std::fprintf(stderr, "gles renderer failed to come up\n"); return 1; }
+            const omk::Surface own = *e;
+            for (std::size_t i = 0; i < base.px.size(); ++i) {
+                differ += base.px[i] != own.px[i];
+                lit += own.px[i] != 0;
+            }
+            Window win;
+            if (!win.make(W, H)) { std::fprintf(stderr, "no window FBO\n"); return 1; }
+            omk::glesSetWindowTarget(sp, win.fbo);
+            omk::glesPresentWorld(sp, 0, H, W, H, W, H);
+            shown += presentMismatches(win, own, 0);
+            omk::glesSetWindowTarget(sp, 0);
+            omk::envOverride("OMK_GLES_PARTS", nullptr);
+            draws = authored;
+        }
+        std::printf("parts: %d programs and the light present %s; lit %ld; special differs %ld, light present differs %ld\n",
+                    omk::glesSpecials(sp), omk::glesLightPresent(sp) ? "linked" : "NOT LINKED", lit, differ, shown);
+        failures += omk::glesSpecials(sp) == 0 || !omk::glesLightPresent(sp) || differ != 0 || shown != 0;
+        delete sp;
     }
 
     // ---- SUPERSAMPLING (`todo/enhancements.md` 9), `engine: supersampling`'s

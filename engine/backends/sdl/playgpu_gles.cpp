@@ -229,6 +229,16 @@ void PlayState::OMK_GPU_FN(gpuPresentVerify)(bool& presentedWorld) {
     }
 }
 
+// `OMK_GLES_WINDUMP=<path>`: the window's own picture, the run's last frame's
+static void dumpWindow(omk::Renderer* r, int w, int h) {
+    static const char* path = omk::envStr("OMK_GLES_WINDUMP");
+    if (!path || !omk::safeOutputPath(path)) return;
+    std::vector<unsigned char> pic;
+    omk::glesWindowPicture(r, w, h, pic);
+    std::ofstream o(path, std::ios::binary);
+    o.write(reinterpret_cast<const char*>(pic.data()), static_cast<std::streamsize>(pic.size()));
+}
+
 void PlayState::OMK_GPU_FN(gpuPresentOverlay)(bool& presentedWorld) {
     if (overlayFrame && glRen) {
         // the key resolves into the two planes: C in `fb`, M beside it
@@ -257,15 +267,7 @@ void PlayState::OMK_GPU_FN(gpuPresentOverlay)(bool& presentedWorld) {
         omk::glesSetOverlayAsLayer(glRen, false);
 #endif
         if (presentedWorld) {
-            static const char* winDump = omk::envStr("OMK_GLES_WINDUMP");
-            if (winDump && frames && frameNo + 1 >= frames) {
-                std::vector<unsigned char> pic;
-                omk::glesWindowPicture(glRen, ww, wh, pic);
-                if (omk::safeOutputPath(winDump)) {
-                    std::ofstream o(winDump, std::ios::binary);
-                    o.write(reinterpret_cast<const char*>(pic.data()), static_cast<std::streamsize>(pic.size()));
-                }
-            }
+            if (frames && frameNo + 1 >= frames) dumpWindow(glRen, ww, wh);
             swapOrSubmit(glRen);
         }
     }
@@ -282,6 +284,7 @@ void PlayState::OMK_GPU_FN(gpuPresentWorld)(bool& presentedWorld) {
         presentTarget(glRen, ww, wh);
         presentedWorld = omk::glesPresentWorld(glRen, gpuVy, gpuVh, fb.w, fb.h, ww, wh);
         if (presentedWorld) {
+            if (frames && frameNo + 1 >= frames) dumpWindow(glRen, ww, wh);
             const auto sw0 = SDL_GetPerformanceCounter();
             swapOrSubmit(glRen);
             glSwapMs += static_cast<double>(SDL_GetPerformanceCounter() - sw0) * 1000.0 /

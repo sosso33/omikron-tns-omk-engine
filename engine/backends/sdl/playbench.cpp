@@ -427,6 +427,8 @@ void PlayState::benchFrame(double workMs) {
         } else if (omk::envOn("OMK_GL_COUNT")) {
             b.say("step %zu GL: not counted - this build has no timed GL calls (the Vita's has)", b.at + 1);
         }
+        if (const std::string note = world_ ? world_->benchNote() : std::string(); !note.empty())
+            b.say("step %zu drawn with: %s", b.at + 1, note.c_str());
         // THE PASS: where it ended. Two runs under `OMK_BENCH_FIXED=1` that
         // print the same line measured the same frames
         const std::uint32_t pass = benchPassHash();

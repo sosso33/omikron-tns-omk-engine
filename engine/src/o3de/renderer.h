@@ -469,6 +469,9 @@ public:
     // - the frame's work with no refresh in it (the Switch's swap waits for
     // one whatever the interval asked) - or -1 (none, or not yet in)
     virtual double gpuFrameMs() const { return -1.0; }
+    // what the last frame was drawn with, for the bench's report: "" nothing
+    // to say (GLES under `OMK_GLES_PARTS` names the parts it really took)
+    virtual std::string benchNote() const { return {}; }
     // Whether the backend DRAWS two enhancements the frontend prepares for it:
     // `View::lights` (per-pixel lighting) and `shadowPass` (mapped shadows).
     // The frontend asks at start-up and REFUSES the enhancement when the

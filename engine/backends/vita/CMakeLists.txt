@@ -45,7 +45,7 @@ option(OMK_VITA_GAME "build the game itself (omk_vita.vpk)" ON)
 # tag names its bench reports, its own title id lets it sit beside the game's.
 set(OMK_VITA_TAG "default" CACHE STRING "the build's name in the bench reports")
 set(OMK_VITA_TITLE "OMKE00001" CACHE STRING "the game's title id")
-set(OMK_VITA_OPT "-O2" CACHE STRING "the optimization level")
+set(OMK_VITA_OPT "-O3" CACHE STRING "the optimization level")
 if(OMK_VITA_TAG STREQUAL "default")
   set(VITA_APP_NAME "OMK")
 else()
@@ -61,7 +61,8 @@ set(ENGINE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-# -O2 as the host builds; the A9 has NEON, which the compiler may use for the
+# -O3 (the host builds at -O2): 6.4 ms a frame off the sneak on a console, the
+# same passes measured (todo/vita-port.md "The bench"). The A9 has NEON, which the compiler may use for the
 # float loops. `-ffp-contract=off` keeps FMA contraction from changing a
 # float result against the host's - the bench's hash is only comparable across
 # machines if both compute the same operations (`bench_main.cpp`).

@@ -1308,9 +1308,47 @@ Vita and to be laid side by side between builds.
     takes the frame to 34.9 (-6.4).
   - **The tuned build (Cortex-A9 + LTO) gains nothing** (+-0.3 ms): dropped.
   - ARESTO14's 44-57 ms swap of 2026-11-18 did not come back: 8.4 ms.
-* **The plan**: Anekbah's street standing and running, Qalisar's neon street,
-  ARESTO14 - each as played, then with the GPU waited for -, the sneak open, and
-  the street and Qalisar once more COUNTED (below): eleven runs.
+* **THE ANSWER, 2026-12-18 (console, GPU waited for, ms; the three `0` steps
+  of each launch within 0.6 of each other):**
+
+  | place | as drawn | half | copy | light | special | special+light | the rest (CPU) |
+  |---|---|---|---|---|---|---|---|
+  | Anekbah | 26.0 | 20.9 | 12.3 | 14.6 | 19.4 | **7.8** | 16.2 |
+  | Qalisar | 27.8 | 22.7 | 14.3 | 16.1 | 21.1 | **9.7** | 18.5 |
+  | ARESTO14 | 21.1 | 18.0 | 7.8 | 9.8 | 17.4 | **6.1** | 11.3 |
+
+  The old dither was 11-12 ms a frame; the two gains add up; every program
+  linked on the console. **`special+light` is the DEFAULT since 2026-12-18**
+  (`OMK_GLES_PARTS=0` puts the general programs back), on every GLES build.
+  The GPU is under 16.7 ms in the three places: the CPU is the limit now.
+  NOT MEASURED: the frame as played with them. NOT EXPLAINED: `half` gains
+  less than `special`, so the `discard`'s cost is not all per pixel.
+  STILL TO DO: the new programs' `.gxp` in `shader_cache/` - until then a
+  console without `libshacccg.suprx` keeps the general programs, and says so.
+* **WHAT THE GPU'S FRAME IS MADE OF - the plan of 2026-12-17.**
+  Three launches (Anekbah standing, Qalisar, ARESTO14), the GPU waited for,
+  eight steps each: `OMK_GLES_PARTS` (words joined by `+`, read every frame)
+  switches a part of the renderer, `OMK_BENCH_VARY` walks its values, and each
+  step's "drawn with" line says what was really taken (a program that did not
+  link leaves the general one).
+  - `special`: one scene program per state - body or not, cut out or not,
+    fogged or not; grey stays on the general one. An opaque one holds no
+    `discard`, so the SGX may drop hidden pixels before shading them. The Rayman 3 port
+    writes its shaders so; its gains were measured on a Mac, not a Vita.
+  - `light`: the present pass's dither with both lookups at plain varyings, the
+    offsets from a 4x4 texture and one vector rounding.
+  - `copy` (no dither) and `half` (the world in a quarter of its pixels):
+    instruments, whose pictures are wrong.
+  `special` and `light` draw the same picture TO THE BIT (`engine: gles parts`;
+  the three places by hand on the Mac). Their GPU gain is unknown until the
+  console answers (above). Their first link on a console needs
+  `libshacccg.suprx` (they are not in the precompiled cache).
+* **The normal build is `-O3`** since 2026-12-17, from the table above (-6.4 ms
+  in the sneak). The `o3` variant is now the same build.
+* **The first plan** (in `bench-plan.txt`'s history): Anekbah's street standing
+  and running, Qalisar's neon street, ARESTO14 - each as played, then with the
+  GPU waited for -, the sneak open, and the street and Qalisar once more COUNTED
+  (below): eleven runs.
   `backends/vita/benchplan.h` keeps where it stands a build
   (`state-<tag>.txt`, with the plan's hash): an edited plan starts over,
   deleting the state plays the same one again.

@@ -75,6 +75,7 @@ constexpr const char* kSwitches[] = {
     "OMK_GLES_NO_HIGHP",        // GLES: the fragment stage taken for one with no highp float - the upscale refused (engine: gles upscale)
     "OMK_GLES_NO_LIGHT_CULL",   // GLES: every lit draw walks all the pass's lights, not those reaching its box (todo/optimization.md step 40)
     "OMK_GLES_NO_STATE_CACHE",  // GLES: the draw-state cache off (engine: gles state cache)
+    "OMK_GLES_PARTS",           // =word+word GLES: the frame's parts - special, light (the same picture; the two are the default, =0 the general programs), copy, half (instruments, a wrong one) (engine: gles parts)
     "OMK_GLES_WINDUMP",         // =<path> GLES: the window's own picture written on the last frame (engine: gles overlay)
     "OMK_GL_COUNT",             // =1 the Vita's bench: the submit's time split between OMK, vitaGL and libgxm (platform/glcount.h); it slows the frame
     "OMK_GL_FLUSH",             // =N GLES hands its commands to the GPU (glFlush) every N draws - an instrument
