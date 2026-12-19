@@ -195,20 +195,37 @@ if(OMK_INSTRUMENTS)
 else()
   set(OMK_HARNESS_SRC ${ENGINE}/backends/sdl/playharness_off.cpp)
 endif()
+# THE NATIVE RENDERER (`todo/gxm.md`): libgxm itself, no vitaGL - the GXM
+# backend (`backends/gxm/gxmrender.cpp`) and its glue (`playgpu_gxm.cpp`) in
+# place of GLES's; the GL counter and the render thread, GL's, left out.
+# `make vita-gxm` builds it beside the default, under its own title id.
+option(OMK_VITA_GXM "the game on libgxm, not vitaGL" OFF)
+if(OMK_VITA_GXM)
+  set(OMK_GPU_SRC ${ENGINE}/backends/sdl/playgpu_gxm.cpp ${ENGINE}/backends/gxm/gxmrender.cpp)
+  set(OMK_GL_TOOLS_SRC ${CMAKE_CURRENT_SOURCE_DIR}/vglstub_vita.cpp)   # SDL2's GL names, never reached
+  set(OMK_GAME_LIBS
+    SceShaccCg_stub SceGxm_stub SceDisplay_stub SceSysmodule_stub SceAppMgr_stub
+    SceCommonDialog_stub SceIme_stub SceCtrl_stub ScePower_stub SceKernelDmacMgr_stub taihen_stub m)
+else()
+  set(OMK_GPU_SRC ${ENGINE}/backends/sdl/playgpu_gles.cpp ${ENGINE}/backends/gles/glesrender.cpp)
+  set(OMK_GL_TOOLS_SRC
+    ${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp   # the submit's time split (platform/glcount.h)
+    ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_vita.cpp)  # the render thread (OMK_GL_RELAY=1)
+  set(OMK_GAME_LIBS ${OMK_VITAGL_LIBS})
+endif()
 if(OMK_VITA_GAME)
   add_executable(omk_vita ${OMK_VITA_COMMON}
     ${CMAKE_CURRENT_SOURCE_DIR}/vita_main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/avmovie.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp   # the submit's time split (platform/glcount.h)
-    ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_vita.cpp   # the render thread (OMK_GL_RELAY=1)
+    ${OMK_GL_TOOLS_SRC}
     ${ENGINE}/backends/sdl/play.cpp
     ${ENGINE}/backends/sdl/sdlfront.cpp
     ${ENGINE}/backends/sdl/playscene.cpp
     ${ENGINE}/backends/sdl/playstate.cpp
     ${ENGINE}/backends/sdl/playomkoptions.cpp   # OMK's own options pages (todo/graphics-menu.md)
     ${OMK_REMASTER_SRC}   # the remaster's frontend (OMK_REMASTER, above)
-    ${ENGINE}/backends/sdl/playgpu_gles.cpp
+    ${OMK_GPU_SRC}
     ${OMK_HARNESS_SRC}
     ${ENGINE}/backends/sdl/playvr_off.cpp   # the VR seam's empty stubs (no OMK_VR here)
     ${ENGINE}/backends/sdl/playsetup_options.cpp
@@ -239,15 +256,21 @@ if(OMK_VITA_GAME)
     ${ENGINE}/backends/sdl/playframe_screens_rows.cpp
     ${ENGINE}/backends/sdl/playframe_screens_huds.cpp
     ${ENGINE}/backends/sdl/playframe_present.cpp
-    ${ENGINE}/backends/sdl/playbench.cpp
-    ${ENGINE}/backends/gles/glesrender.cpp)
+    ${ENGINE}/backends/sdl/playbench.cpp)
   set_source_files_properties(${ENGINE}/backends/sdl/play.cpp
     PROPERTIES COMPILE_DEFINITIONS "main=omk_play_main")
-  target_compile_definitions(omk_vita PRIVATE OMK_GLES=1 OMK_BUILD_TAG="${OMK_VITA_TAG}" OMK_VITA_GL_RELAY=1)
+  if(OMK_VITA_GXM)
+    target_compile_definitions(omk_vita PRIVATE OMK_VITA_GXM=1 OMK_BUILD_TAG="${OMK_VITA_TAG}")
+  else()
+    target_compile_definitions(omk_vita PRIVATE OMK_GLES=1 OMK_BUILD_TAG="${OMK_VITA_TAG}" OMK_VITA_GL_RELAY=1)
+  endif()
   target_include_directories(omk_vita PRIVATE $ENV{VITASDK}/arm-vita-eabi/include/SDL2)
   # ...its calls, by name from the list the wrappers are made of
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/glcount_list.inl)
   file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/glcount_list.inl OMK_COUNTED_LINES REGEX "^OMK_COUNTED")
+  if(OMK_VITA_GXM)   # no GL to count or relay
+    set(OMK_COUNTED_LINES)
+  endif()
   foreach(line IN LISTS OMK_COUNTED_LINES)
     if(line MATCHES "^OMK_COUNTED\\([A-Za-z]+, [^,]+, ([A-Za-z0-9_]+),")
       target_link_options(omk_vita PRIVATE -Wl,--wrap=${CMAKE_MATCH_1})
@@ -259,6 +282,9 @@ if(OMK_VITA_GAME)
   # name OMK's objects and SDL's call - a superset of the counter's GL names
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_list.inl)
   file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_list.inl OMK_RELAY_LINES REGEX "^OMK_RELAY")
+  if(OMK_VITA_GXM)
+    set(OMK_RELAY_LINES)
+  endif()
   foreach(line IN LISTS OMK_RELAY_LINES)
     if(line MATCHES "^OMK_RELAY\\([A-Z], [^,]+, ([A-Za-z0-9_]+),")
       target_link_options(omk_vita PRIVATE -Wl,--wrap=${CMAKE_MATCH_1})
@@ -270,7 +296,7 @@ if(OMK_VITA_GAME)
     set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/glcount_vita.cpp ${CMAKE_CURRENT_SOURCE_DIR}/glrelay_vita.cpp
                                 PROPERTIES COMPILE_OPTIONS "-fno-lto")
   endif()
-  target_link_libraries(omk_vita omk_engine SDL2 ${OMK_VITAGL_LIBS}
+  target_link_libraries(omk_vita omk_engine SDL2 ${OMK_GAME_LIBS}
     SceAudio_stub SceAudioIn_stub SceTouch_stub SceHid_stub SceMotion_stub SceRtc_stub SceAvPlayer_stub
     SceIofilemgr_stub pthread)
   vita_create_self(eboot.bin omk_vita UNSAFE)

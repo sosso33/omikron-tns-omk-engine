@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run one of OMK's Vita builds in the Vita3K emulator (todo/vita-port.md).
 #
-#     scripts/vita3k-run.sh bench|smoke|game [seconds]
+#     scripts/vita3k-run.sh bench|smoke|game|game-gxm [seconds]
 #
 # Everything lives under engine/build/vita3k/ (gitignored): the emulator app
 # and its emulated storage `fs/`. `fs/ux0/data/omk/gamedata` is a SYMLINK to
@@ -78,7 +78,9 @@ case "${1:-}" in
     bench) vpk=omk_bench; id=OMKB00001 ;;
     smoke) vpk=omk_smoke; id=OMKS00001 ;;
     game)  vpk=omk_vita;  id=OMKE00001 ;;
-    *) echo "usage: $0 setup|bench|smoke|game [seconds]" >&2; exit 2 ;;
+    # the libgxm build (`make vita-gxm`, todo/gxm.md)
+    game-gxm) vpk=omk_vita-gxm; id=OMKE00004; : "${OMK_VPK_DIR:=$here/engine/build/vita-gxm}" ;;
+    *) echo "usage: $0 setup|bench|smoke|game|game-gxm [seconds]" >&2; exit 2 ;;
 esac
 setup >/dev/null   # idempotent: points the global storage path at fs/ every run
 # `OMK_VPK_DIR` picks another build folder - `engine/build/vita-tuned` for the

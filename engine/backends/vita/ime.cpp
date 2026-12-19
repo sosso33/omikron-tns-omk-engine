@@ -4,7 +4,11 @@
 
 #include <psp2/common_dialog.h>
 #include <psp2/ime_dialog.h>
+#if OMK_VITA_GXM
+namespace omk { void gxmDialogFrame(); }   // gxmrender.cpp: a frame with the dialog drawn over it
+#else
 #include <vitaGL.h>
+#endif
 
 #include <cstring>
 #include <vector>
@@ -49,9 +53,13 @@ bool imeEdit(const char* title, const std::string& initial, int maxLen, std::str
             break;
         }
         if (st != SCE_COMMON_DIALOG_STATUS_RUNNING) break;   // nothing to wait for
+#if OMK_VITA_GXM
+        omk::gxmDialogFrame();
+#else
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         vglSwapBuffers(GL_TRUE);
+#endif
     }
     sceImeDialogTerm();
     if (!ok) return false;

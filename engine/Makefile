@@ -521,6 +521,12 @@ else
 	@echo "built build/vita-$(TAG)/omk_vita-$(TAG).vpk ($(TITLE))"
 endif
 
+# THE VITA ON LIBGXM (`todo/gxm.md`): the native renderer, no vitaGL - a
+# variant beside the game, title OMKE00004, into build/vita-gxm/.
+.PHONY: vita-gxm
+vita-gxm:
+	$(MAKE) vita-variant TAG=gxm TITLE=OMKE00004 VARIANT_ARGS="-DOMK_VITA_GXM=ON"
+
 # THE NINTENDO SWITCH BUILD (`todo/switch-port.md` S1): devkitA64 + libnx,
 # SDL2 and Mesa from devkitPro's portlibs, `backends/switch/CMakeLists.txt`,
 # one NRO for hbmenu. Optional like the Vita's: `make` and the suite never

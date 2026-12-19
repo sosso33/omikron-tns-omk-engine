@@ -17,7 +17,9 @@
 #include <map>
 #include <set>
 
+#if !OMK_VITA_GXM
 #include <vitaGL.h>
+#endif
 
 namespace omk::vita {
 
@@ -87,6 +89,12 @@ void* frameAlloc(void*, uint32_t alignment, uint32_t size) {
     // vitaGL's RAM pool and the decoder then produced nothing. Over-allocate
     // from the CDRAM pool (then the physically contiguous one) and align by
     // hand; the original pointer is kept for the free.
+#if OMK_VITA_GXM
+    // no vitaGL, no pool of its: the kernel-aligned CDRAM block (strategy 1),
+    // then PHYCONT, then the plain block below
+    if (void* p = blockFrame(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, alignment, size, "CDRAM")) return p;
+    if (void* p = blockFrame(SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, alignment, size, "PHYCONT")) return p;
+#else
     const uint32_t al = alignment < 256 ? 256 : alignment;
     const vglMemType pools[2] = {VGL_MEM_VRAM, VGL_MEM_PHYCONT};
     for (int k = 0; k < 2; ++k) {
@@ -100,6 +108,7 @@ void* frameAlloc(void*, uint32_t alignment, uint32_t size) {
                     k == 0 ? "CDRAM" : "PHYCONT");
         return p;
     }
+#endif
     const uint32_t a = 256 * 1024;
     const uint32_t sz = (size + a - 1) & ~(a - 1);
     const SceUID block = sceKernelAllocMemBlock("omk film frame",
@@ -121,7 +130,9 @@ void* frameAlloc(void*, uint32_t alignment, uint32_t size) {
 void frameFree(void*, void* p) {
     if (!p) return;
     if (const auto it = g_poolFrames.find(p); it != g_poolFrames.end()) {
+#if !OMK_VITA_GXM
         vglFree(it->second);
+#endif
         g_poolFrames.erase(it);
         return;
     }

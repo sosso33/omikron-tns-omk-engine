@@ -1,0 +1,1041 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// THE GXM BACKEND - the PS Vita's own GPU library, libgxm (`todo/gxm.md`).
+//
+// The reader's call of 2026-12-19 (*"fais le backend libgxm entier"*), after
+// vitaGL's mipmapped compressed textures drew another run's memory on the
+// console and its compiler, cache and link crashed in turn. It follows the
+// GLES backend decision for decision (`backends/gles/glesrender.cpp` - the
+// same vertex, the same shading, the same present), with the Vulkan backend
+// (`backends/vulkan/vkrender.cpp`) as the model of a backend that owns its
+// memory and its frames, and the Rayman 3 port's libgxm renderer (the
+// reader's own, `port/render/gxm/`) for the library's idioms. `PORTING` A2's
+// rule holds: a backend receives decisions and turns them into API calls.
+//
+// **G1, first light:** the original's picture - the scene pass into an
+// RGBA8 target, the texture pool, the present (the 565 dither, as GLES's
+// lighter pass) of the world and of a CPU-composed `Surface`, `readback`.
+// Not yet (each answers "no" through the boundary, so the frontend does what
+// it does for a backend without it): the GPU's poses, the depth tie, the
+// overlay planes, the texture pack, every remaster pass, MSAA.
+//
+// What libgxm asks for that GL hid:
+//   * MEMORY is the program's: CDRAM for the targets and textures, uncached
+//     main memory for the vertex buffers, each mapped for the GPU, cut by a
+//     first-fit pool; a block freed waits for the frames that may read it.
+//   * SHADERS are Cg, compiled at run time by Sony's libshacccg (the same
+//     `ur0:data/libshacccg.suprx` vitaGL loads) and kept as `.gxp` in
+//     `ux0:data/omk/gxm/`; a FRAGMENT program is made per blend by the shader
+//     patcher, so the three blends are three programs.
+//   * NO CLEAR: the depth starts at its background value (force-load off),
+//     the colour from a quad.
+//   * FRAMES IN FLIGHT: three display buffers in the display queue; a frame's
+//     per-frame memory is reused once its notification says the GPU is done.
+#include <psp2/common_dialog.h>
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+#include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/shacccg.h>
+
+#include "o3de/drawcore.h"
+#include "o3de/geom3do.h"
+#include "o3de/raster.h"
+#include "o3de/renderer.h"
+#include "o3de/shimmer.h"
+#include "platform/env.h"
+#include "ui/surface.h"
+
+#include "gxmshaders.inl"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <span>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+namespace omk {
+namespace {
+
+constexpr int kDisplayW = 960, kDisplayH = 544, kDisplayStride = 960;
+constexpr int kBuffers = 3;                         // display buffers, and frames in flight
+constexpr unsigned kCdramPool = 64u << 20;          // targets, textures
+// vertex buffers, the index sequence, the quads: the most asked, halved
+// down to the least while the system refuses (the newlib heap has 192 MB of
+// the main memory already, `vita_main.cpp`)
+constexpr unsigned kMainPoolMost = 48u << 20, kMainPoolLeast = 12u << 20;
+constexpr unsigned kMaxIndex = 1u << 19;            // the sequence 0, 1, 2... a draw's corners index
+constexpr float kFar = 200000.0f;                   // GLES's far plane (`setView`)
+constexpr int kOffsetBias = 8;
+constexpr bool kCullBack = true;                    // GLES's `kGlesCullBack`: the rasterizer's back face is GL's BACK                      // the dither offsets' bias in their texture (GLES's)
+constexpr std::size_t align(std::size_t x, std::size_t a) { return (x + a - 1) & ~(a - 1); }
+
+// ---- the GPU's memory: blocks, mapped, cut first-fit ---------------------
+void* memBlock(SceKernelMemBlockType type, unsigned size, int gpuAttr, SceUID* uid) {
+    size = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? static_cast<unsigned>(align(size, 256u << 10))
+                                                          : static_cast<unsigned>(align(size, 4u << 10));
+    *uid = sceKernelAllocMemBlock("omk_gxm", type, size, nullptr);
+    if (*uid < 0) {
+        std::printf("gxm: a block of %u KB (type 0x%08x) refused: 0x%08x\n", size >> 10,
+                    static_cast<unsigned>(type), static_cast<unsigned>(*uid));
+        std::fflush(stdout);
+        return nullptr;
+    }
+    void* p = nullptr;
+    sceKernelGetMemBlockBase(*uid, &p);
+    if (gpuAttr && sceGxmMapMemory(p, size, static_cast<SceGxmMemoryAttribFlags>(gpuAttr)) < 0) {
+        sceKernelFreeMemBlock(*uid);
+        *uid = -1;
+        return nullptr;
+    }
+    return p;
+}
+
+struct Pool {
+    unsigned char* base = nullptr;
+    unsigned size = 0, used = 0, peak = 0;
+    std::vector<std::pair<unsigned, unsigned>> holes;   // offset, size; sorted
+    bool init(SceKernelMemBlockType type, unsigned bytes) {
+        SceUID uid;
+        base = static_cast<unsigned char*>(memBlock(type, bytes, SCE_GXM_MEMORY_ATTRIB_RW, &uid));
+        if (!base) return false;
+        size = bytes;
+        holes = {{0u, bytes}};
+        return true;
+    }
+    // -> the offset, or ~0u
+    unsigned alloc(unsigned bytes, unsigned al) {
+        for (std::size_t i = 0; i < holes.size(); ++i) {
+            auto& h = holes[i];
+            const unsigned start = static_cast<unsigned>(align(h.first, al)), pad = start - h.first;
+            if (h.second < pad + bytes) continue;
+            const unsigned after = h.second - pad - bytes;
+            if (pad == 0) {
+                h.first += bytes;
+                h.second -= bytes;
+                if (h.second == 0) holes.erase(holes.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                h.second = pad;
+                if (after) holes.insert(holes.begin() + static_cast<std::ptrdiff_t>(i) + 1, {start + bytes, after});
+            }
+            used += bytes;
+            peak = std::max(peak, used);
+            return start;
+        }
+        return ~0u;
+    }
+    void free(unsigned off, unsigned bytes) {
+        used -= bytes;
+        auto it = std::lower_bound(holes.begin(), holes.end(), std::make_pair(off, 0u));
+        it = holes.insert(it, {off, bytes});
+        // the neighbours merged
+        if (it + 1 != holes.end() && it->first + it->second == (it + 1)->first) {
+            it->second += (it + 1)->second;
+            holes.erase(it + 1);
+        }
+        if (it != holes.begin() && (it - 1)->first + (it - 1)->second == it->first) {
+            (it - 1)->second += it->second;
+            holes.erase(it);
+        }
+    }
+};
+enum PoolId { kCdram = 0, kMain = 1 };
+struct Block { int pool = -1; unsigned off = 0, size = 0; };
+
+// ---- the shader compiler (libshacccg) and its cache ------------------------
+int g_compiler = -1;   // -1 unknown, 0 absent, 1 loaded
+void* shaccAlloc(unsigned int n) { return std::malloc(n); }
+bool compilerReady() {
+    if (g_compiler >= 0) return g_compiler == 1;
+    g_compiler = 0;
+    for (const char* path : {"ur0:data/libshacccg.suprx", "ur0:data/external/libshacccg.suprx"}) {
+        if (sceKernelLoadStartModule(path, 0, nullptr, 0, nullptr, nullptr) >= 0) {
+            g_compiler = 1;
+            sceShaccCgSetDefaultAllocator(shaccAlloc, std::free);
+            std::printf("gxm: the shader compiler - %s (%s)\n", path, sceShaccCgGetVersionString());
+            break;
+        }
+    }
+    if (!g_compiler) std::printf("gxm: no libshacccg.suprx in ur0:data - only cached shaders will build\n");
+    return g_compiler == 1;
+}
+SceShaccCgSourceFile g_source;
+SceShaccCgSourceFile* openSource(const char*, const SceShaccCgSourceLocation*, const SceShaccCgCompileOptions*,
+                                 const char**) {
+    return &g_source;
+}
+constexpr const char* kCacheDir = "ux0:data/omk/gxm";
+
+// a Cg program for the patcher, from the cache or compiled: its bytes, or empty
+std::vector<unsigned char> compileCg(const std::string& src, bool fragment, const char* name) {
+    std::uint64_t h = 0xcbf29ce484222325ull ^ (fragment ? 1u : 0u);
+    for (const char c : src) h = (h ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;
+    char path[96];
+    std::snprintf(path, sizeof path, "%s/%016llx.gxp", kCacheDir, static_cast<unsigned long long>(h));
+    std::vector<unsigned char> prog;
+    if (std::FILE* f = std::fopen(path, "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        const long n = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (n > 64 && n < (1 << 20)) {
+            prog.resize(static_cast<std::size_t>(n));
+            if (std::fread(prog.data(), 1, prog.size(), f) != prog.size()) prog.clear();
+        }
+        std::fclose(f);
+        if (!prog.empty() && sceGxmProgramCheck(reinterpret_cast<const SceGxmProgram*>(prog.data())) >= 0) return prog;
+        prog.clear();
+    }
+    if (!compilerReady()) return prog;
+    g_source.fileName = fragment ? "omk_fragment.cg" : "omk_vertex.cg";
+    g_source.text = src.c_str();
+    g_source.size = static_cast<SceUInt32>(src.size());
+    SceShaccCgCompileOptions opt;
+    sceShaccCgInitializeCompileOptions(&opt);
+    opt.mainSourceFile = g_source.fileName;
+    opt.targetProfile = fragment ? SCE_SHACCCG_PROFILE_FP : SCE_SHACCCG_PROFILE_VP;
+    opt.entryFunctionName = "main";
+    opt.locale = SCE_SHACCCG_ENGLISH;
+    opt.optimizationLevel = 3;
+    opt.useFastmath = 1;
+    opt.useFastint = 1;
+    SceShaccCgCallbackList cb;
+    sceShaccCgInitializeCallbackList(&cb, SCE_SHACCCG_TRIVIAL);
+    cb.openFile = openSource;
+    const SceShaccCgCompileOutput* out = sceShaccCgCompileProgram(&opt, &cb, 0);
+    if (out && out->programData && out->programSize > 0) {
+        prog.assign(reinterpret_cast<const unsigned char*>(out->programData),
+                    reinterpret_cast<const unsigned char*>(out->programData) + out->programSize);
+        sceIoMkdir(kCacheDir, 0777);
+        char tmp[104];
+        std::snprintf(tmp, sizeof tmp, "%s.tmp", path);
+        if (std::FILE* f = std::fopen(tmp, "wb")) {
+            const bool ok = std::fwrite(prog.data(), 1, prog.size(), f) == prog.size();
+            std::fclose(f);
+            sceIoRemove(path);
+            if (ok) sceIoRename(tmp, path);
+            else sceIoRemove(tmp);
+        }
+        std::printf("gxm: compiled %s (%zu bytes)\n", name, prog.size());
+    } else {
+        std::fprintf(stderr, "gxm: %s did not compile:\n", name);
+        for (int i = 0; out && i < out->diagnosticCount; ++i)
+            std::fprintf(stderr, "gxm:   line %u: %.300s\n",
+                         out->diagnostics[i].location ? out->diagnostics[i].location->lineNumber : 0u,
+                         out->diagnostics[i].message);
+    }
+    if (out) sceShaccCgDestroyCompileOutput(out);
+    return prog;
+}
+
+// the GLES vertex (`glesrender.cpp`'s `GpuVert`): 9 floats
+struct GpuVert { float x, y, z, u, v, r, g, b, phase; };
+static_assert(sizeof(GpuVert) == 36, "the scene vertex is 36 bytes");
+
+struct DisplayData { void* addr; };
+bool g_vsync = true;
+void displayCallback(const void* data) {
+    const auto* d = static_cast<const DisplayData*>(data);
+    SceDisplayFrameBuf fb{};
+    fb.size = sizeof fb;
+    fb.base = d->addr;
+    fb.pitch = kDisplayStride;
+    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    fb.width = kDisplayW;
+    fb.height = kDisplayH;
+    sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (g_vsync) sceDisplayWaitVblankStart();
+}
+void* patcherAlloc(void*, SceSize n) { return std::malloc(n); }
+void patcherFree(void*, void* p) { std::free(p); }
+
+SceGxmBlendFactor gxmFactor(BlendFactor f) {
+    switch (f) {
+    case BlendFactor::Zero: return SCE_GXM_BLEND_FACTOR_ZERO;
+    case BlendFactor::OneMinusSrcColor: return SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case BlendFactor::One: break;
+    }
+    return SCE_GXM_BLEND_FACTOR_ONE;
+}
+
+}  // namespace
+
+class GxmRenderer : public Renderer {
+public:
+    GxmRenderer() { addGeometryListener(&GxmRenderer::geometryGone, this); }
+    ~GxmRenderer() override {
+        removeGeometryListener(&GxmRenderer::geometryGone, this);
+        if (ready_) {
+            sceGxmFinish(ctx_);
+            sceGxmDisplayQueueFinish();
+        }
+        // the memory, the context: the process's end gives them back
+    }
+    bool init(int w, int h) override;
+    void setTextures(std::span<const Texture> t) override;
+    void begin(const View& v) override;
+    void submit(const Draw& d) override;
+    void end() override;
+    const Surface& readback() override;
+    RasterStats stats() const override { return st_; }
+    const char* name() const override { return "gxm"; }
+    bool setTextureFilter(int mode) override { filter_ = mode >= 1 ? 1 : 0; return true; }
+    unsigned takes() const override { return kTakesTextureFilter; }
+
+    bool presentWorld(int vy, int vh);
+    bool presentSurface(const Surface& s);
+    void setVsync(bool on) { g_vsync = on; }
+    void dialogFrame();
+    std::string report();
+
+private:
+    // ---- the device
+    bool ready_ = false;
+    int w_ = 0, h_ = 0;
+    SceGxmContext* ctx_ = nullptr;
+    SceGxmShaderPatcher* patcher_ = nullptr;
+    SceGxmRenderTarget* rt_ = nullptr;
+    void* display_[kBuffers] = {};
+    SceGxmColorSurface displaySurf_[kBuffers];
+    SceGxmSyncObject* sync_[kBuffers] = {};
+    unsigned back_ = 0, front_ = kBuffers - 1;
+    volatile unsigned int* notify_ = nullptr;
+    std::uint64_t frame_ = 0;            // presented frames
+    Pool pools_[2];
+    struct Garbage { std::uint64_t frame; Block b; };
+    std::vector<Garbage> garbage_;
+    bool allocBlock(Block& b, unsigned size, unsigned al, int pool) {
+        const unsigned off = pools_[pool].alloc(size, al);
+        if (off == ~0u) return false;
+        b = {pool, off, size};
+        return true;
+    }
+    unsigned char* ptr(const Block& b) const { return pools_[b.pool].base + b.off; }
+    void freeLater(Block& b) {
+        if (b.pool >= 0) garbage_.push_back({frame_, b});
+        b = Block{};
+    }
+    void collect(std::uint64_t doneBefore) {
+        std::size_t j = 0;
+        for (const Garbage& g : garbage_) {
+            if (g.frame < doneBefore) pools_[g.b.pool].free(g.b.off, g.b.size);
+            else garbage_[j++] = g;
+        }
+        garbage_.resize(j);
+    }
+    // ---- the world's target: RGBA8, linear (top-left origin), its depth
+    Block colourMem_, depthMem_;
+    SceGxmColorSurface colourSurf_;
+    SceGxmDepthStencilSurface depthSurf_;
+    SceGxmTexture colourTex_;            // the same memory, read by the present
+    bool inScene_ = false, worldDrawn_ = false;
+    int picH_ = 0;
+    // ---- programs
+    struct Prog { SceGxmShaderPatcherId id = nullptr; const SceGxmProgram* p = nullptr; };
+    bool registerCg(const std::string& src, bool fragment, const char* name, Prog& out);
+    Prog sceneVs_, quadVs_, presentFs_, copyFs_, clearFs_;
+    Prog sceneFs_[8];                    // CUTOUT 1, FOG 2, GREY 4
+    SceGxmVertexProgram* sceneVp_ = nullptr;
+    SceGxmVertexProgram* quadVp_ = nullptr;
+    std::map<std::pair<int, int>, SceGxmFragmentProgram*> sceneFp_;   // (variant, blend)
+    SceGxmFragmentProgram* presentFp_ = nullptr;
+    SceGxmFragmentProgram* copyFp_ = nullptr;
+    SceGxmFragmentProgram* clearFp_ = nullptr;
+    SceGxmFragmentProgram* sceneFragment(int variant, Blend blend);
+    const SceGxmProgramParameter *uMvp_ = nullptr, *uTexSize_ = nullptr, *uWave_ = nullptr;
+    const SceGxmProgramParameter *uFog_[8] = {}, *uFogColour_[8] = {};
+    const SceGxmProgramParameter *uDst_ = nullptr, *uPic_ = nullptr, *uClearColour_ = nullptr;
+    // ---- buffers
+    Block seqIndex_, quad_;
+    struct Vbo { Block b; std::uint64_t rev = ~0ull; std::size_t n = 0; };
+    std::unordered_map<const Geometry*, Vbo> vbo_;
+    std::vector<GpuVert> up_;
+    static void geometryGone(void* self, const Geometry* g) {
+        auto* r = static_cast<GxmRenderer*>(self);
+        if (auto it = r->vbo_.find(g); it != r->vbo_.end()) {
+            r->freeLater(it->second.b);
+            r->vbo_.erase(it);
+        }
+    }
+    // ---- textures (`Texture` -> RGBA8, keyed as GLES keys them)
+    struct Tex { SceGxmTexture t; float w = 1, h = 1; bool ok = false; };
+    struct Uploaded { Block b; Tex t; PixelBuffer keep; bool used = false; };
+    std::map<std::tuple<const std::uint8_t*, const std::uint8_t*, int, int>, Uploaded> uploaded_;
+    std::vector<Tex> tex_;
+    Tex white_, offset_;
+    Block whiteMem_, offsetMem_;
+    int filter_ = 1;
+    bool makeTexture(Block& mem, Tex& out, int w, int h, const unsigned char* rgba, bool repeat, bool linear);
+    // ---- the surface a CPU-composed frame is shown from, a slot a frame in flight
+    Block surfMem_[kBuffers];
+    int surfW_ = 0, surfH_ = 0;
+    // ---- the frame
+    View view_;
+    float mvp_[16] = {};                 // four rows
+    float wave_[32] = {};
+    bool fog_ = false;
+    float fogStart_ = 0, fogEnd_ = 0, fogColour_[4] = {0, 0, 0, 1};
+    bool dither_ = true;
+    RasterStats st_;
+    Surface fb_;
+    std::vector<unsigned char> rgba_;
+    long draws_ = 0, frames_ = 0;
+    // the frame's last scene's notification, and the display buffer's scene
+    void beginWorldScene();
+    void endScene(const SceGxmNotification* n);
+    void presentQuad(SceGxmFragmentProgram* fp, const SceGxmTexture& pic, int picW, int picH, int texW, int texH,
+                     const float dst[4], bool dither);
+    void finishFrame(bool dialog = false);
+    void clearQuad(const float rgba[4]);
+};
+
+bool GxmRenderer::registerCg(const std::string& src, bool fragment, const char* name, Prog& out) {
+    const std::vector<unsigned char> bytes = compileCg(src, fragment, name);
+    if (bytes.empty()) return false;
+    // the patcher keeps the program's bytes: a copy that lives as long as it
+    auto* keep = static_cast<unsigned char*>(std::malloc(bytes.size()));
+    std::memcpy(keep, bytes.data(), bytes.size());
+    if (sceGxmProgramCheck(reinterpret_cast<const SceGxmProgram*>(keep)) < 0 ||
+        sceGxmShaderPatcherRegisterProgram(patcher_, reinterpret_cast<const SceGxmProgram*>(keep), &out.id) < 0) {
+        std::fprintf(stderr, "gxm: %s refused by libgxm\n", name);
+        std::free(keep);
+        return false;
+    }
+    out.p = sceGxmShaderPatcherGetProgramFromId(out.id);
+    return true;
+}
+
+bool GxmRenderer::init(int w, int h) {
+    w_ = std::min(w, kDisplayW);
+    h_ = std::min(h, kDisplayH);
+    if (w != kDisplayW || h != kDisplayH)
+        std::printf("gxm: a frame of %dx%d on the 960x544 screen - placed top-left\n", w, h);
+    // THE SHADER COMPILER FIRST: its `module_start` takes main memory of its
+    // own, refused (0x80024302) once the pools below have it
+    compilerReady();
+    // the library, its context and its rings
+    SceGxmInitializeParams ip{};
+    ip.displayQueueMaxPendingCount = kBuffers - 1;
+    ip.displayQueueCallback = displayCallback;
+    ip.displayQueueCallbackDataSize = sizeof(DisplayData);
+    ip.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    if (const int e = sceGxmInitialize(&ip); e < 0) {
+        std::printf("gxm: sceGxmInitialize failed: 0x%08x\n", static_cast<unsigned>(e));
+        return false;
+    }
+    SceUID uid;
+    void* vdm = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE,
+                         SCE_GXM_MEMORY_ATTRIB_READ, &uid);
+    void* vtx = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4u << 20, SCE_GXM_MEMORY_ATTRIB_READ, &uid);
+    void* frg = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 1u << 20, SCE_GXM_MEMORY_ATTRIB_READ, &uid);
+    void* usse = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE, 0, &uid);
+    unsigned usseOff = 0;
+    if (!vdm || !vtx || !frg || !usse ||
+        sceGxmMapFragmentUsseMemory(usse, SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE, &usseOff) < 0)
+        return false;
+    SceGxmContextParams cp{};
+    cp.hostMem = std::malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    cp.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
+    cp.vdmRingBufferMem = vdm;
+    cp.vdmRingBufferMemSize = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
+    cp.vertexRingBufferMem = vtx;
+    cp.vertexRingBufferMemSize = 4u << 20;
+    cp.fragmentRingBufferMem = frg;
+    cp.fragmentRingBufferMemSize = 1u << 20;
+    cp.fragmentUsseRingBufferMem = usse;
+    cp.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
+    cp.fragmentUsseRingBufferOffset = usseOff;
+    if (sceGxmCreateContext(&cp, &ctx_) < 0) { std::printf("gxm: no context\n"); return false; }
+    // the shader patcher
+    {
+        constexpr unsigned kBuf = 1u << 20, kUsse = 1u << 20;
+        void* buf = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, kBuf, SCE_GXM_MEMORY_ATTRIB_READ, &uid);
+        void* vu = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, kUsse, 0, &uid);
+        void* fu = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, kUsse, 0, &uid);
+        unsigned vo = 0, fo = 0;
+        if (!buf || !vu || !fu || sceGxmMapVertexUsseMemory(vu, kUsse, &vo) < 0 ||
+            sceGxmMapFragmentUsseMemory(fu, kUsse, &fo) < 0)
+            return false;
+        SceGxmShaderPatcherParams pp{};
+        pp.hostAllocCallback = patcherAlloc;
+        pp.hostFreeCallback = patcherFree;
+        pp.bufferMem = buf;
+        pp.bufferMemSize = kBuf;
+        pp.vertexUsseMem = vu;
+        pp.vertexUsseMemSize = kUsse;
+        pp.vertexUsseOffset = vo;
+        pp.fragmentUsseMem = fu;
+        pp.fragmentUsseMemSize = kUsse;
+        pp.fragmentUsseOffset = fo;
+        if (sceGxmShaderPatcherCreate(&pp, &patcher_) < 0) { std::printf("gxm: no shader patcher\n"); return false; }
+    }
+    for (unsigned n = kMainPoolMost; n >= kMainPoolLeast && !pools_[kMain].base; n -= 4u << 20)
+        pools_[kMain].init(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, n);
+    if (!pools_[kCdram].init(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, kCdramPool) || !pools_[kMain].base) {
+        std::printf("gxm: the GPU's memory refused\n");
+        return false;
+    }
+    // the render target, the display buffers and their sync objects
+    SceGxmRenderTargetParams rp{};
+    rp.width = static_cast<std::uint16_t>(kDisplayW);
+    rp.height = static_cast<std::uint16_t>(kDisplayH);
+    rp.scenesPerFrame = 4;
+    rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rp.driverMemBlock = -1;
+    if (sceGxmCreateRenderTarget(&rp, &rt_) < 0) { std::printf("gxm: no render target\n"); return false; }
+    for (int i = 0; i < kBuffers; ++i) {
+        display_[i] = memBlock(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, kDisplayStride * kDisplayH * 4,
+                               SCE_GXM_MEMORY_ATTRIB_RW, &uid);
+        if (!display_[i] || sceGxmSyncObjectCreate(&sync_[i]) < 0) return false;
+        std::memset(display_[i], 0, kDisplayStride * kDisplayH * 4);
+        sceGxmColorSurfaceInit(&displaySurf_[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                               SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, kDisplayW,
+                               kDisplayH, kDisplayStride, display_[i]);
+    }
+    notify_ = sceGxmGetNotificationRegion();
+    for (int i = 0; i < kBuffers; ++i) notify_[i] = 0;
+    // the world's target: its colour (linear, the present reads it as a
+    // texture) and its depth (tiled; cleared by its background, never stored)
+    if (!allocBlock(colourMem_, kDisplayStride * kDisplayH * 4, 4096, kCdram)) return false;
+    sceGxmColorSurfaceInit(&colourSurf_, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, kDisplayW, kDisplayH,
+                           kDisplayStride, ptr(colourMem_));
+    sceGxmTextureInitLinear(&colourTex_, ptr(colourMem_), SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, kDisplayW, kDisplayH, 0);
+    sceGxmTextureSetMinFilter(&colourTex_, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&colourTex_, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(&colourTex_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&colourTex_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    {
+        const unsigned dw = static_cast<unsigned>(align(kDisplayW, SCE_GXM_TILE_SIZEX)),
+                       dh = static_cast<unsigned>(align(kDisplayH, SCE_GXM_TILE_SIZEY));
+        if (!allocBlock(depthMem_, dw * dh * 4, SCE_GXM_DEPTHSTENCIL_SURFACE_ALIGNMENT, kCdram)) return false;
+        sceGxmDepthStencilSurfaceInit(&depthSurf_, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                                      SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, dw, ptr(depthMem_), nullptr);
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&depthSurf_, 1.0f);
+        sceGxmDepthStencilSurfaceSetForceLoadMode(&depthSurf_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+        sceGxmDepthStencilSurfaceSetForceStoreMode(&depthSurf_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+    }
+    // the sequence a draw's corners index (32-bit), and the unit quad
+    if (!allocBlock(seqIndex_, kMaxIndex * 4, 256, kMain) || !allocBlock(quad_, 64, 16, kMain)) return false;
+    auto* seq = reinterpret_cast<std::uint32_t*>(ptr(seqIndex_));
+    for (unsigned i = 0; i < kMaxIndex; ++i) seq[i] = i;
+    {
+        const float q[8] = {0, 0, 1, 0, 0, 1, 1, 1};
+        std::memcpy(ptr(quad_), q, sizeof q);
+    }
+    // the programs
+    for (int i = 0; i < 32; ++i) wave_[i] = static_cast<float>(kShimmerWave[i]) / 255.0f;
+    if (!registerCg(gxmsh::kSceneVert, false, "the scene's vertex stage", sceneVs_) ||
+        !registerCg(gxmsh::kQuadVert, false, "the quad's vertex stage", quadVs_) ||
+        !registerCg(gxmsh::kPresentFrag, true, "the present", presentFs_) ||
+        !registerCg(gxmsh::kCopyFrag, true, "the copy", copyFs_) ||
+        !registerCg(gxmsh::kClearFrag, true, "the clear", clearFs_))
+        return false;
+    for (int v = 0; v < 8; ++v) {
+        std::string defs;
+        if (v & 1) defs += "#define CUTOUT 1\n";
+        if (v & 2) defs += "#define FOG 1\n";
+        if (v & 4) defs += "#define GREY 1\n";
+        char name[48];
+        std::snprintf(name, sizeof name, "the scene's fragment stage %d", v);
+        if (!registerCg(defs + gxmsh::kSceneFrag, true, name, sceneFs_[v])) return false;
+        uFog_[v] = sceGxmProgramFindParameterByName(sceneFs_[v].p, "uFog");
+        uFogColour_[v] = sceGxmProgramFindParameterByName(sceneFs_[v].p, "uFogColour");
+    }
+    uMvp_ = sceGxmProgramFindParameterByName(sceneVs_.p, "uMvp");
+    uTexSize_ = sceGxmProgramFindParameterByName(sceneVs_.p, "uTexSize");
+    uWave_ = sceGxmProgramFindParameterByName(sceneVs_.p, "uWave");
+    uDst_ = sceGxmProgramFindParameterByName(quadVs_.p, "uDst");
+    uPic_ = sceGxmProgramFindParameterByName(quadVs_.p, "uPic");
+    uClearColour_ = sceGxmProgramFindParameterByName(clearFs_.p, "uColour");
+    {
+        // the scene's vertex: GLES's 36 bytes, a 32-bit index
+        const char* names[4] = {"aPos", "aUV", "aCol", "aPhase"};
+        const std::uint16_t offs[4] = {0, 12, 20, 32};
+        const std::uint8_t comps[4] = {3, 2, 3, 1};
+        SceGxmVertexAttribute a[4];
+        for (int i = 0; i < 4; ++i) {
+            const SceGxmProgramParameter* p = sceGxmProgramFindParameterByName(sceneVs_.p, names[i]);
+            if (!p) { std::printf("gxm: the scene's vertex stage has no %s\n", names[i]); return false; }
+            a[i].streamIndex = 0;
+            a[i].offset = offs[i];
+            a[i].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+            a[i].componentCount = comps[i];
+            a[i].regIndex = static_cast<std::uint16_t>(sceGxmProgramParameterGetResourceIndex(p));
+        }
+        SceGxmVertexStream s;
+        s.stride = sizeof(GpuVert);
+        s.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_32BIT;
+        if (sceGxmShaderPatcherCreateVertexProgram(patcher_, sceneVs_.id, a, 4, &s, 1, &sceneVp_) < 0) return false;
+        SceGxmVertexAttribute q;
+        q.streamIndex = 0;
+        q.offset = 0;
+        q.format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        q.componentCount = 2;
+        q.regIndex = static_cast<std::uint16_t>(
+            sceGxmProgramParameterGetResourceIndex(sceGxmProgramFindParameterByName(quadVs_.p, "aPos")));
+        SceGxmVertexStream qs;
+        qs.stride = 8;
+        qs.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_32BIT;
+        if (sceGxmShaderPatcherCreateVertexProgram(patcher_, quadVs_.id, &q, 1, &qs, 1, &quadVp_) < 0) return false;
+        SceGxmBlendInfo none{};
+        none.colorMask = SCE_GXM_COLOR_MASK_ALL;
+        none.colorFunc = none.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+        none.colorSrc = none.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        none.colorDst = none.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+        for (auto [fs, fp] : {std::pair{&presentFs_, &presentFp_}, {&copyFs_, &copyFp_}, {&clearFs_, &clearFp_}})
+            if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, fs->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                                                         SCE_GXM_MULTISAMPLE_NONE, &none, quadVs_.p, fp) < 0)
+                return false;
+    }
+    // the white texel a material with no texture binds, and the dither's offsets
+    // (`quantise888Dither`'s two a cell: red and blue by 8 over 16, green by 4)
+    {
+        const unsigned char white[4] = {255, 255, 255, 255};
+        if (!makeTexture(whiteMem_, white_, 1, 1, white, true, false)) return false;
+        unsigned char px[16 * 4];
+        for (int i = 0; i < 16; ++i) {
+            const int t = static_cast<int>(kBayer4[i]) - 8;
+            px[4 * i] = px[4 * i + 2] = static_cast<unsigned char>(t * 8 / 16 + kOffsetBias);
+            px[4 * i + 1] = static_cast<unsigned char>(t * 4 / 16 + kOffsetBias);
+            px[4 * i + 3] = 255;
+        }
+        if (!makeTexture(offsetMem_, offset_, 4, 4, px, true, false)) return false;
+    }
+    ready_ = true;
+    std::printf("gxm: ready - %dx%d, CDRAM pool %u MB, main pool %u MB, %d buffers\n", w_, h_, kCdramPool >> 20,
+                pools_[kMain].size >> 20, kBuffers);
+    return true;
+}
+
+// A TEXTURE in the CDRAM pool: RGBA8 rows to 8 texels (libgxm's linear stride)
+bool GxmRenderer::makeTexture(Block& mem, Tex& out, int w, int h, const unsigned char* rgba, bool repeat,
+                              bool linear) {
+    const int stride = static_cast<int>(align(static_cast<std::size_t>(w), 8));
+    if (!allocBlock(mem, static_cast<unsigned>(stride * h * 4), 256, kCdram) &&
+        !allocBlock(mem, static_cast<unsigned>(stride * h * 4), 256, kMain)) {
+        std::printf("gxm: no room for a %dx%d texture\n", w, h);
+        return false;
+    }
+    unsigned char* d = ptr(mem);
+    for (int y = 0; y < h; ++y) std::memcpy(d + static_cast<std::size_t>(y) * stride * 4, rgba + static_cast<std::size_t>(y) * w * 4, static_cast<std::size_t>(w) * 4);
+    sceGxmTextureInitLinear(&out.t, d, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, static_cast<unsigned>(w),
+                            static_cast<unsigned>(h), 0);
+    const SceGxmTextureFilter f = linear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT;
+    sceGxmTextureSetMinFilter(&out.t, f);
+    sceGxmTextureSetMagFilter(&out.t, f);
+    const SceGxmTextureAddrMode a = repeat ? SCE_GXM_TEXTURE_ADDR_REPEAT : SCE_GXM_TEXTURE_ADDR_CLAMP;
+    sceGxmTextureSetUAddrMode(&out.t, a);
+    sceGxmTextureSetVAddrMode(&out.t, a);
+    out.w = static_cast<float>(w);
+    out.h = static_cast<float>(h);
+    out.ok = true;
+    return true;
+}
+
+void GxmRenderer::setTextures(std::span<const Texture> t) {
+    for (auto& [k, u] : uploaded_) u.used = false;
+    tex_.assign(t.size(), Tex{});
+    std::vector<unsigned char> px;
+    int fresh = 0, kept = 0, dropped = 0;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        const Texture& s = t[i];
+        if (!s.hasPixels()) continue;
+        const auto key = std::make_tuple(s.idx.data(), s.pal.data(), s.width, s.height);
+        if (auto hit = uploaded_.find(key); hit != uploaded_.end()) {
+            hit->second.used = true;
+            tex_[i] = hit->second.t;
+            ++kept;
+            continue;
+        }
+        px.resize(static_cast<std::size_t>(s.width) * s.height * 4);
+        s.toRgbaKeyed(px.data());   // alpha the colour key, as every backend uploads it
+        const bool pot = !(s.width & (s.width - 1)) && !(s.height & (s.height - 1));
+        Uploaded u;
+        u.keep = s.idx;
+        u.used = true;
+        if (!makeTexture(u.b, u.t, s.width, s.height, px.data(), pot, filter_ != 0)) continue;
+        tex_[i] = u.t;
+        uploaded_[key] = u;
+        ++fresh;
+    }
+    for (auto it = uploaded_.begin(); it != uploaded_.end();) {
+        if (it->second.used) { ++it; continue; }
+        freeLater(it->second.b);
+        it = uploaded_.erase(it);
+        ++dropped;
+    }
+    std::printf("gxm: texture pool of %zu - %d kept on the GPU, %d uploaded, %d dropped\n", t.size(), kept, fresh,
+                dropped);
+}
+
+SceGxmFragmentProgram* GxmRenderer::sceneFragment(int variant, Blend blend) {
+    const auto key = std::make_pair(variant, static_cast<int>(blend));
+    if (auto it = sceneFp_.find(key); it != sceneFp_.end()) return it->second;
+    const BlendRule r = blendRule(blend);
+    SceGxmBlendInfo b{};
+    b.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    if (r.blend) {
+        b.colorFunc = b.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+        b.colorSrc = b.alphaSrc = gxmFactor(r.src);
+        b.colorDst = b.alphaDst = gxmFactor(r.dst);
+    } else {
+        b.colorFunc = b.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+        b.colorSrc = b.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        b.colorDst = b.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    }
+    SceGxmFragmentProgram* fp = nullptr;
+    if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, sceneFs_[variant].id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                                                 SCE_GXM_MULTISAMPLE_NONE, &b, sceneVs_.p, &fp) < 0)
+        fp = nullptr;
+    sceneFp_[key] = fp;
+    return fp;
+}
+
+// the world's scene: into the colour target, its depth at 1, a dependency
+// the present's scene waits on
+void GxmRenderer::beginWorldScene() {
+    sceGxmBeginScene(ctx_, SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY, rt_, nullptr, nullptr, nullptr, &colourSurf_,
+                     &depthSurf_);
+    inScene_ = true;
+    sceGxmSetTwoSidedEnable(ctx_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontPolygonMode(ctx_, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+}
+
+void GxmRenderer::endScene(const SceGxmNotification* n) {
+    if (!inScene_) return;
+    sceGxmEndScene(ctx_, nullptr, n);
+    inScene_ = false;
+}
+
+void GxmRenderer::clearQuad(const float rgba[4]) {
+    sceGxmSetVertexProgram(ctx_, quadVp_);
+    sceGxmSetFragmentProgram(ctx_, clearFp_);
+    sceGxmSetFrontDepthFunc(ctx_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(ctx_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetCullMode(ctx_, SCE_GXM_CULL_NONE);
+    void* vu = nullptr;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx_, &vu);
+    const float dst[4] = {-1.0f, -1.0f, 2.0f, 2.0f}, pic[4] = {1, 1, 1, 1};
+    sceGxmSetUniformDataF(vu, uDst_, 0, 4, dst);
+    sceGxmSetUniformDataF(vu, uPic_, 0, 4, pic);
+    void* fu = nullptr;
+    sceGxmReserveFragmentDefaultUniformBuffer(ctx_, &fu);
+    sceGxmSetUniformDataF(fu, uClearColour_, 0, 4, rgba);
+    sceGxmSetVertexStream(ctx_, 0, ptr(quad_));
+    sceGxmDraw(ctx_, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U32, ptr(seqIndex_), 4);
+}
+
+void GxmRenderer::begin(const View& v) {
+    if (!ready_) return;
+    st_ = RasterStats{};
+    view_ = v;
+    fog_ = v.fog;
+    fogStart_ = v.fogStart;
+    fogEnd_ = v.fogEnd;
+    for (int i = 0; i < 3; ++i) fogColour_[i] = static_cast<float>(v.fogColour[i]) / 255.0f;
+    dither_ = v.dither;
+    // THE VIEW-PROJECTION, GLES's (`setView`) with its depth row folded from
+    // GL's -1..1 into libgxm's 0..1: row2' = (row2 + row3) / 2
+    RCamera cam = v.cam;
+    const int vw = v.letterboxed() ? v.vw : w_, vh = v.letterboxed() ? v.vh : h_;
+    cam.w = vw;
+    cam.h = vh;
+    picH_ = vh;
+    float s[3], u[3], f[3], tanH = 0, tanV = 0;
+    cameraBasis(cam, s, u, f, tanH, tanV);
+    const float n = kNearCut;
+    const float A = (kFar + n) / (kFar - n), B = -2.0f * kFar * n / (kFar - n);
+    const float* e = cam.eye;
+    const float se = s[0] * e[0] + s[1] * e[1] + s[2] * e[2];
+    const float ue = u[0] * e[0] + u[1] * e[1] + u[2] * e[2];
+    const float fe = f[0] * e[0] + f[1] * e[1] + f[2] * e[2];
+    const float r0[4] = {s[0] / tanH, s[1] / tanH, s[2] / tanH, -se / tanH};
+    const float r1[4] = {u[0] / tanV, u[1] / tanV, u[2] / tanV, -ue / tanV};
+    const float r2[4] = {A * f[0], A * f[1], A * f[2], -A * fe + B};
+    const float r3[4] = {f[0], f[1], f[2], -fe};
+    for (int k = 0; k < 4; ++k) {
+        mvp_[k] = r0[k];
+        mvp_[4 + k] = r1[k];
+        mvp_[8 + k] = 0.5f * (r2[k] + r3[k]);
+        mvp_[12 + k] = r3[k];
+    }
+    beginWorldScene();
+    // the whole target cleared to the scene's colour, then the picture's own
+    // rectangle (the letterbox: its top-left `vw x vh`)
+    sceGxmSetViewport(ctx_, 0.5f * kDisplayW, 0.5f * kDisplayW, 0.5f * kDisplayH, -0.5f * kDisplayH, 0.0f, 1.0f);
+    sceGxmSetRegionClip(ctx_, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, kDisplayW - 1, kDisplayH - 1);
+    const float clear[4] = {v.clearColour[0] / 255.0f, v.clearColour[1] / 255.0f, v.clearColour[2] / 255.0f, 1.0f};
+    clearQuad(clear);
+    sceGxmSetViewport(ctx_, 0.5f * static_cast<float>(vw), 0.5f * static_cast<float>(vw), 0.5f * static_cast<float>(vh),
+                      -0.5f * static_cast<float>(vh), 0.0f, 1.0f);
+    sceGxmSetRegionClip(ctx_, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, static_cast<unsigned>(vw - 1),
+                        static_cast<unsigned>(vh - 1));
+    sceGxmSetFrontDepthFunc(ctx_, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetVertexProgram(ctx_, sceneVp_);
+    worldDrawn_ = true;
+}
+
+void GxmRenderer::submit(const Draw& d) {
+    if (!ready_ || !inScene_ || !d.geo || !d.count) return;
+    const Geometry* g = d.geo;
+    if (g->corners.size() > kMaxIndex) {
+        static bool told = false;
+        if (!told) std::printf("gxm: a geometry of %zu corners - past the index sequence's %u, not drawn\n",
+                               g->corners.size(), kMaxIndex);
+        told = true;
+        return;
+    }
+    // ITS VERTICES, again at a new revision: a new buffer (a frame in flight
+    // may still read the old one, freed when it is done)
+    Vbo& vb = vbo_[g];
+    g->resident.mark();
+    if (vb.b.pool < 0 || vb.rev != g->revision || vb.n != g->corners.size()) {
+        freeLater(vb.b);
+        const unsigned bytes = static_cast<unsigned>(g->corners.size() * sizeof(GpuVert));
+        if (!allocBlock(vb.b, bytes, 16, kMain)) {
+            collect(frame_ >= kBuffers ? frame_ - kBuffers + 1 : 0);
+            if (!allocBlock(vb.b, bytes, 16, kMain)) {
+                static bool told = false;
+                if (!told) std::printf("gxm: the vertex pool is full - draws skipped\n");
+                told = true;
+                return;
+            }
+        }
+        auto* out = reinterpret_cast<GpuVert*>(ptr(vb.b));
+        for (std::size_t k = 0; k < g->corners.size(); ++k) {
+            const Corner& c = g->corners[k];
+            out[k] = {c.x, c.y, c.z, c.u, c.v, c.r, c.g, c.b, c.phase};
+        }
+        vb.rev = g->revision;
+        vb.n = g->corners.size();
+    }
+    // the program: the draw's state written into it, its blend the patcher's
+    float fs = 0.0f, fe = 0.0f;
+    if (fog_ && !(d.bucketKey & 0x2080u)) {   // the fog's two exclusions (GLES's rule)
+        const float k = (d.bucketKey & 0x800u) ? 2.0f : 1.0f;
+        fs = fogStart_ * k;
+        fe = fogEnd_ * k;
+    }
+    const int variant = (d.cutout ? 1 : 0) | (fe > fs ? 2 : 0) | (view_.grey ? 4 : 0);
+    SceGxmFragmentProgram* fp = sceneFragment(variant, d.blend);
+    if (!fp) return;
+    sceGxmSetVertexProgram(ctx_, sceneVp_);
+    sceGxmSetFragmentProgram(ctx_, fp);
+    sceGxmSetFrontDepthWriteEnable(ctx_, blendRule(d.blend).depthWrite ? SCE_GXM_DEPTH_WRITE_ENABLED
+                                                                       : SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontDepthFunc(ctx_, SCE_GXM_DEPTH_FUNC_LESS);
+    const std::size_t slot = drawTextureSlot(d);
+    const Tex& t = slot < tex_.size() && tex_[slot].ok ? tex_[slot] : white_;
+    sceGxmSetFragmentTexture(ctx_, 0, &t.t);
+    void* vu = nullptr;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx_, &vu);
+    sceGxmSetUniformDataF(vu, uMvp_, 0, 16, mvp_);
+    const float ts[4] = {t.w, t.h, view_.shimmerClock, 0.0f};
+    sceGxmSetUniformDataF(vu, uTexSize_, 0, 4, ts);
+    sceGxmSetUniformDataF(vu, uWave_, 0, 32, wave_);
+    if (variant & 2) {
+        void* fu = nullptr;
+        sceGxmReserveFragmentDefaultUniformBuffer(ctx_, &fu);
+        const float fog[4] = {fs, fe, 0.0f, 0.0f};
+        sceGxmSetUniformDataF(fu, uFog_[variant], 0, 4, fog);
+        sceGxmSetUniformDataF(fu, uFogColour_[variant], 0, 4, fogColour_);
+    }
+    sceGxmSetVertexStream(ctx_, 0, ptr(vb.b));
+    // THE BACK-FACE CULL, one draw per run of `cornerCull` (GLES's): the
+    // software rasterizer's back face is GL's BACK (`kGlesCullBack`), the
+    // mirror's X flip swapping it. libgxm reads the winding as GL does, in
+    // clip space BEFORE the viewport's Y flip: GL's BACK is its CLOCKWISE.
+    // (Seen in Vita3K, 2026-12-19: the screen-space reading - CCW - culled
+    // the fronts. `OMK_GXM_CULL_SIGN=-1` turns it round again.)
+    static const bool swapCull = omk::envInt("OMK_GXM_CULL_SIGN", 1) < 0;
+    const bool haveCull = g->cornerCull.size() == g->corners.size();
+    const auto* idx = reinterpret_cast<const std::uint32_t*>(ptr(seqIndex_));
+    std::size_t i = d.start;
+    const std::size_t e = d.start + d.count;
+    while (i < e) {
+        const std::uint8_t c = haveCull ? g->cornerCull[i] : 0u;
+        std::size_t j = i;
+        while (j < e && (haveCull ? g->cornerCull[j] : 0u) == c) ++j;
+        // GL_BACK (NDC-clockwise) or, under the mirror's flip, GL_FRONT
+        const bool glBack = kCullBack != view_.cam.flipX;
+        const bool cullCw = glBack != swapCull;
+        sceGxmSetCullMode(ctx_, !c ? SCE_GXM_CULL_NONE : cullCw ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW);
+        sceGxmDraw(ctx_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U32, idx + i, static_cast<unsigned>(j - i));
+        i = j;
+    }
+    st_.triangles += static_cast<long>(d.count / 3);
+    st_.drawn += static_cast<long>(d.count / 3);
+    ++draws_;
+}
+
+void GxmRenderer::end() {
+    if (!ready_) return;
+    endScene(nullptr);
+}
+
+// a quad onto the display buffer `back_` - the present and the surface's
+void GxmRenderer::presentQuad(SceGxmFragmentProgram* fp, const SceGxmTexture& pic, int picW, int picH, int texW,
+                              int texH, const float dst[4], bool dither) {
+    sceGxmBeginScene(ctx_, SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY, rt_, nullptr, nullptr, sync_[back_],
+                     &displaySurf_[back_], nullptr);
+    inScene_ = true;
+    sceGxmSetViewport(ctx_, 0.5f * kDisplayW, 0.5f * kDisplayW, 0.5f * kDisplayH, -0.5f * kDisplayH, 0.0f, 1.0f);
+    sceGxmSetRegionClip(ctx_, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, kDisplayW - 1, kDisplayH - 1);
+    const float black[4] = {0, 0, 0, 1};
+    clearQuad(black);   // the bands, and whatever the aspect leaves
+    sceGxmSetVertexProgram(ctx_, quadVp_);
+    sceGxmSetFragmentProgram(ctx_, fp);
+    void* vu = nullptr;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx_, &vu);
+    const float picv[4] = {static_cast<float>(picW), static_cast<float>(picH), static_cast<float>(texW),
+                           static_cast<float>(texH)};
+    sceGxmSetUniformDataF(vu, uDst_, 0, 4, dst);
+    sceGxmSetUniformDataF(vu, uPic_, 0, 4, picv);
+    sceGxmSetFragmentTexture(ctx_, 0, &pic);
+    if (dither) sceGxmSetFragmentTexture(ctx_, 1, &offset_.t);
+    sceGxmSetVertexStream(ctx_, 0, ptr(quad_));
+    sceGxmDraw(ctx_, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U32, ptr(seqIndex_), 4);
+}
+
+// the frame's end: the display buffer's scene closed with the frame's
+// notification, the buffer queued, and the slot three frames on waited for
+void GxmRenderer::finishFrame(bool dialog) {
+    SceGxmNotification n;
+    n.address = &notify_[frame_ % kBuffers];
+    n.value = static_cast<unsigned>(frame_ + 1);
+    endScene(&n);
+    if (dialog) {
+        // THE SYSTEM'S DIALOG (the keyboard, `vita/ime.cpp`) drawn over the
+        // buffer by the system itself, before it is queued
+        SceCommonDialogUpdateParam up;
+        std::memset(&up, 0, sizeof up);
+        up.renderTarget.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+        up.renderTarget.surfaceType = SCE_GXM_COLOR_SURFACE_LINEAR;
+        up.renderTarget.width = kDisplayW;
+        up.renderTarget.height = kDisplayH;
+        up.renderTarget.strideInPixels = kDisplayStride;
+        up.renderTarget.colorSurfaceData = display_[back_];
+        up.renderTarget.depthSurfaceData = ptr(depthMem_);
+        up.displaySyncObject = sync_[back_];
+        sceCommonDialogUpdate(&up);
+    }
+    sceGxmPadHeartbeat(&displaySurf_[back_], sync_[back_]);
+    DisplayData dd{display_[back_]};
+    sceGxmDisplayQueueAddEntry(sync_[front_], sync_[back_], &dd);
+    front_ = back_;
+    back_ = (back_ + 1) % kBuffers;
+    ++frame_;
+    ++frames_;
+    if (frame_ >= kBuffers) {
+        SceGxmNotification w;
+        w.address = &notify_[frame_ % kBuffers];
+        w.value = static_cast<unsigned>(frame_ - kBuffers + 1);
+        sceGxmNotificationWait(&w);
+        collect(frame_ - kBuffers + 1);
+    }
+    worldDrawn_ = false;
+}
+
+// a frame of the modal dialog: black, the dialog over it
+void GxmRenderer::dialogFrame() {
+    if (!ready_) return;
+    endScene(nullptr);
+    sceGxmBeginScene(ctx_, 0, rt_, nullptr, nullptr, sync_[back_], &displaySurf_[back_], nullptr);
+    inScene_ = true;
+    sceGxmSetViewport(ctx_, 0.5f * kDisplayW, 0.5f * kDisplayW, 0.5f * kDisplayH, -0.5f * kDisplayH, 0.0f, 1.0f);
+    sceGxmSetRegionClip(ctx_, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, kDisplayW - 1, kDisplayH - 1);
+    const float black[4] = {0, 0, 0, 1};
+    clearQuad(black);
+    finishFrame(true);
+}
+
+bool GxmRenderer::presentWorld(int vy, int vh) {
+    if (!ready_ || vh <= 0 || vh > h_ || vy < 0) return false;
+    // the picture's rows at row `vy` of the frame, the frame fitted to the
+    // screen (the Vita's frame IS the screen: 960x544 at 1:1)
+    const float rowH = 2.0f / static_cast<float>(kDisplayH);
+    const float dst[4] = {-1.0f, 1.0f - rowH * static_cast<float>(vy + vh), 2.0f * w_ / kDisplayW,
+                          rowH * static_cast<float>(vh)};
+    presentQuad(dither_ ? presentFp_ : copyFp_, colourTex_, w_, vh, kDisplayW, kDisplayH, dst, dither_);
+    finishFrame();
+    return true;
+}
+
+bool GxmRenderer::presentSurface(const Surface& s) {
+    if (!ready_ || s.w <= 0 || s.h <= 0) return false;
+    // its slot: the one whose frame the last `finishFrame` waited for
+    const int slot = static_cast<int>(frame_ % kBuffers);
+    if (s.w != surfW_ || s.h != surfH_) {
+        sceGxmFinish(ctx_);
+        for (Block& b : surfMem_) if (b.pool >= 0) { pools_[b.pool].free(b.off, b.size); b = Block{}; }
+        surfW_ = s.w;
+        surfH_ = s.h;
+    }
+    const int stride = static_cast<int>(align(static_cast<std::size_t>(s.w), 8));
+    Block& b = surfMem_[slot];
+    if (b.pool < 0 && !allocBlock(b, static_cast<unsigned>(stride * s.h * 2), 256, kCdram) &&
+        !allocBlock(b, static_cast<unsigned>(stride * s.h * 2), 256, kMain))
+        return false;
+    auto* d = reinterpret_cast<std::uint16_t*>(ptr(b));
+    for (int y = 0; y < s.h; ++y)
+        std::memcpy(d + static_cast<std::size_t>(y) * stride, s.px.data() + static_cast<std::size_t>(y) * s.w,
+                    static_cast<std::size_t>(s.w) * 2);
+    SceGxmTexture t;
+    sceGxmTextureInitLinear(&t, d, SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB, static_cast<unsigned>(s.w),
+                            static_cast<unsigned>(s.h), 0);
+    sceGxmTextureSetMinFilter(&t, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&t, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(&t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    // fitted to the screen, its aspect kept
+    float dw = kDisplayW, dh = kDisplayH;
+    const float a = static_cast<float>(s.w) / static_cast<float>(s.h);
+    if (dw / dh > a) dw = dh * a; else dh = dw / a;
+    const float dst[4] = {-dw / kDisplayW, -dh / kDisplayH, 2.0f * dw / kDisplayW, 2.0f * dh / kDisplayH};
+    presentQuad(copyFp_, t, s.w, s.h, s.w, s.h, dst, false);
+    finishFrame();
+    return true;
+}
+
+const Surface& GxmRenderer::readback() {
+    if (fb_.w != w_ || fb_.h != h_) fb_ = Surface(w_, h_, 0);
+    if (!ready_) return fb_;
+    endScene(nullptr);
+    sceGxmFinish(ctx_);
+    const unsigned char* src = ptr(colourMem_);
+    rgba_.resize(static_cast<std::size_t>(w_) * 4);
+    for (int y = 0; y < h_; ++y) {
+        // (the target's rows top-first already: no flip, unlike GL's)
+        std::memcpy(rgba_.data(), src + static_cast<std::size_t>(y) * kDisplayStride * 4, rgba_.size());
+        std::uint16_t* dst = fb_.px.data() + static_cast<std::size_t>(y) * w_;
+        if (dither_) quantise888DitherRow(rgba_.data(), w_, y, dst);
+        else for (int x = 0; x < w_; ++x) dst[x] = rgb565(rgba_[4 * x], rgba_[4 * x + 1], rgba_[4 * x + 2]);
+    }
+    return fb_;
+}
+
+std::string GxmRenderer::report() {
+    char b[192];
+    std::snprintf(b, sizeof b, "%.1f draws a frame; CDRAM %.1f of %u MB, main %.1f of %u MB",
+                  frames_ ? static_cast<double>(draws_) / frames_ : 0.0, pools_[kCdram].used / 1048576.0,
+                  kCdramPool >> 20, pools_[kMain].used / 1048576.0, pools_[kMain].size >> 20);
+    draws_ = frames_ = 0;
+    return b;
+}
+
+namespace { GxmRenderer* g_active = nullptr; }
+Renderer* makeGxmRenderer() { return g_active = new GxmRenderer(); }
+void gxmDialogFrame() { if (g_active) g_active->dialogFrame(); }
+bool gxmPresentWorld(Renderer* r, int vy, int vh) { return static_cast<GxmRenderer*>(r)->presentWorld(vy, vh); }
+bool gxmPresentSurface(Renderer* r, const Surface& s) { return static_cast<GxmRenderer*>(r)->presentSurface(s); }
+void gxmSetVsync(Renderer* r, bool on) { static_cast<GxmRenderer*>(r)->setVsync(on); }
+std::string gxmReport(Renderer* r) { return static_cast<GxmRenderer*>(r)->report(); }
+
+}  // namespace omk
