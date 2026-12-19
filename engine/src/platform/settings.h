@@ -552,16 +552,19 @@ struct RemasterPresetValue {
     float value;
 };
 #if defined(__vita__)
-// THE VITA'S PRESET (2026-12-18, the reader's "branche d'abord le remaster"):
-// the textures, the grades and the films only - every strength at 0 until a
-// console run prices it (`todo/remaster.md` "The Vita's pack": the tiers). The
-// GPU was the limit there until the present pass was made lighter, and each
-// of these is another pass or a heavier scene program.
+// THE VITA'S PRESET: the Quest's GLES effects (the reader, 2026-12-19: "add
+// the missing effects from the Quest's code") at the desktop's strengths -
+// the bloom (its post pass without the copy vitaGL makes a readback of), the
+// water and the floors (one level: each is a scene drawn again), the wet
+// floors, the rain in 3D, the mist, the bodies' and the emitters' light, the
+// rounded bodies. Not the relief nor the ambient occlusion: GLES draws
+// neither. Not the preload: a thread and pinned textures, unmeasured. The
+// bench's remaster plan prices each (`backends/vita/bench-plan.txt`).
 inline constexpr RemasterPresetValue kRemasterPreset[] = {
-    {"bloom", 0.0f}, {"water", 0.0f}, {"floors", 0.0f}, {"reflections", 1.0f}, {"wet", 0.0f},
-    {"rain3d", 0.0f}, {"mist", 0.0f}, {"relief", 0.0f}, {"ao", 0.0f}, {"bodylight", 0.0f},
-    {"fxlight", 0.0f}, {"smooth", 0.0f},
-    {"preload", 0.0f},   // a thread preparing sets, and their textures pinned: unmeasured on the console
+    {"bloom", 1.6f}, {"water", 0.6f}, {"floors", 1.0f}, {"reflections", 1.0f}, {"wet", 1.0f},
+    {"rain3d", 1.0f}, {"mist", 0.5f}, {"relief", 0.0f}, {"ao", 0.0f}, {"bodylight", 1.0f},
+    {"fxlight", 1.0f}, {"smooth", 0.75f},
+    {"preload", 0.0f},
 };
 #else
 inline constexpr RemasterPresetValue kRemasterPreset[] = {

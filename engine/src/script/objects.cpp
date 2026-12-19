@@ -64,10 +64,13 @@ const std::vector<ObjectRecord>& noObjects() {
     return none;
 }
 
+// (at namespace scope: a function's `static` Mutex would be built behind a
+// guard libstdc++ cannot lock on the Vita - `platform/sync.h`)
+static Mutex g_sharedObjectsLock;
+
 const std::vector<ObjectRecord>& sharedObjects(const DataFs& fs) {
 #if OMK_THREADS
-    static Mutex lock;   // (`platform/sync.h`: the Vita's own)
-    ScopedLock lk(lock);
+    ScopedLock lk(g_sharedObjectsLock);
 #endif
     // a map node never moves, so a reference stays good for the run
     static std::map<std::string, std::vector<ObjectRecord>>* tables =

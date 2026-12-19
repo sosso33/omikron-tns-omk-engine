@@ -19085,6 +19085,70 @@ def c_engine_gles_grade_present():
             len(diff), len(post), max(diff, default=0), moved)
 
 
+def c_engine_gles_post_no_copy():
+    r"""The remaster's POST PASS WITHOUT ITS COPY (`postNoCopy_`, the Vita's -
+    `OMK_GLES_POST_NO_COPY=1` anywhere) draws the copying pass's picture.
+
+    On the Vita the post pass's copy of the frame (`glCopyTexSubImage2D`) is
+    vitaGL's `glReadPixels` - a stall of the GPU every frame with the bloom. So
+    there its glow and its final pass read the world target where it is, the
+    target sampled LINEAR for them as the copy is, and the final pass writes a
+    target of its own, which the present and the readback take.
+
+    `gles_probe --frame` over Aapkayl with the bloom at 1.3 from a pack of
+    CHECKERED light maps (a light every other texel: the glow everywhere, its
+    taps between texels telling LINEAR from NEAREST), both ways:
+    the frames byte-identical, and the bloom moving the picture. Measured
+    2026-12-19 on an M3: identical, as Qalisar's street with the whole pack
+    and its grade was (0 of 2088960 bytes).
+
+    SHOWN TO FAIL, 2026-12-19: the world target left NEAREST for the passes
+    (39842 bytes apart; Qalisar's street by hand, 18005), and the final pass
+    written back into the world target (443331). (A first run passed both:
+    the probe was built before the edit - its rule did not name the
+    remaster's .inl files, which it now does.)
+    """
+    import platform, subprocess, tempfile, shutil, struct
+    if platform.system() != "Darwin":
+        return ("skipped",), ("skipped",), "the probe makes its context with CGL (macOS)"
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import omktexpack
+    eng = os.path.join(ROOT, "engine")
+    model = omkpaths.data("MESHES/DECORS/Aapkayl.3DO")
+    if not os.path.exists(model):
+        return ("skipped",), ("skipped",), "Aapkayl.3DO absent"
+    mk = subprocess.run(["make", "-s", "gles-probe"], cwd=eng, capture_output=True, text=True)
+    gp = os.path.join(eng, "build", "gles_probe")
+    if mk.returncode != 0 or not os.path.exists(gp):
+        return ("build failed",), ("built",), "engine/ must build"
+    tmp = tempfile.mkdtemp()
+    try:
+        pack = os.path.join(tmp, "white"); os.makedirs(pack)
+        for k, e in omktexpack.shipped(["DECORS/Aapkayl.3DO"]).items():
+            # a CHECKER of light: a glow tap between two texels reads them
+            # differently LINEAR and NEAREST
+            px = bytes(v for y in range(e["h"]) for x in range(e["w"]) for v in ((255,) * 3 if (x ^ y) & 1 else (0,) * 3))
+            omktexpack.write_png(os.path.join(pack, k + "_e.png"), e["w"], e["h"], px, 3)
+        frames = []
+        for env_ in ({}, {"OMK_BLOOM": "1.3", "OMK_TEXTURE_PACK": pack},
+                     {"OMK_BLOOM": "1.3", "OMK_TEXTURE_PACK": pack, "OMK_GLES_POST_NO_COPY": "1"}):
+            out = os.path.join(tmp, "f%d.bin" % len(frames))
+            subprocess.run([gp, omkpaths.data_root(), "--frame", model, "3526,1015,-905", "3412,1032,-882", "83",
+                            "640x352", "0", out], capture_output=True, text=True, env=dict(os.environ, **env_), timeout=300)
+            if not os.path.exists(out):
+                return ("no frame",), ("frames",), "gles_probe --frame left nothing (no GL context?)"
+            raw = open(out, "rb").read()
+            W, H, _a, _b = struct.unpack_from("<4i", raw, 0)
+            frames.append(raw[16 + 2 * W * H:16 + 4 * W * H])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    plain, copied, here = frames
+    moved = sum(a != b for a, b in zip(plain, copied))
+    apart = sum(a != b for a, b in zip(copied, here))
+    return (moved > 1000, apart), (True, 0), \
+        "the bloom moving the frame (%d bytes); the no-copy pass against the copying one, bytes apart" % moved
+
+
 def c_engine_gles_light_cull():
     r"""The GLES backend's per-pixel lights by CHUNK draw the SAME picture
     with fewer lights a fragment (todo/optimization.md step 40).
@@ -19550,6 +19614,12 @@ def c_engine_thread_layer():
     Switch and Android, `sceKernelCreateThread` in `backends/vita/`) are that
     platform's own library, not C++'s, and are not counted.
 
+    And no `omk::ThreadLocal` / `omk::Mutex` as a FUNCTION's `static`: it is
+    built at the first call behind libstdc++'s guard, which cannot lock on the
+    Vita - two pool workers' first calls at once ABORTED the game leaving
+    ARESTO14 (`recursive_init_error`, 2026-12-19). Shown to fail: the tree
+    before that day's fix names surface, lighttiles and objects.
+
     SHOWN TO FAIL, 2026-12-18: an unused `std::mutex` appended to
     `script/objects.cpp` - named; and the tree as committed (`7f23cd57`)
     names seven: surface, lighttiles, lightprobe, profile, texpack, objects,
@@ -19562,7 +19632,7 @@ def c_engine_thread_layer():
                      r"recursive_mutex|timed_mutex|shared_mutex|condition_variable|condition_variable_any|lock_guard|"
                      r"unique_lock|scoped_lock|shared_lock|counting_semaphore|binary_semaphore|latch|barrier)\b|"
                      r"\bthis_thread\s*::|\bthread_local\b")
-    found, read = [], 0
+    found, guarded, read = [], [], 0
     for d in ("src", "backends"):
         for f in sorted(glob.glob(os.path.join(eng, d, "**", "*"), recursive=True)):
             if not f.endswith((".cpp", ".h", ".inl", ".mm")) or "/third_party/" in f:
@@ -19576,8 +19646,15 @@ def c_engine_thread_layer():
             code = re.sub(r'"(\\.|[^"\\])*"', '""', code)
             if pat.search(code):
                 found.append(rel)
-    return (read > 300, found), (True, []), \
-        "sources read (%d); those using C++'s threading outside the thread layer" % read
+            # ...and no `omk::ThreadLocal` or `omk::Mutex` as a FUNCTION's static
+            # (an indented `static`): built at its first call behind a guard
+            # libstdc++ cannot lock on the Vita - two threads' first calls at
+            # once abort (`recursive_init_error`, the console 2026-12-19)
+            if re.search(r"^[ \t]+static\s+(omk::)?(ThreadLocal|Mutex)\b", code, re.M):
+                guarded.append(rel)
+    return (read > 300, found, guarded), (True, [], []), \
+        "sources read (%d); those using C++'s threading outside the thread layer; those with a lock or " \
+        "per-thread slot as a function's static" % read
 
 
 def c_engine_gl_relay():
@@ -56774,6 +56851,7 @@ SLOW = [
     ("engine: tie memory", c_engine_tie_memory, "todo/handoff-vita.md 2; o3de/depthtie.h"),
     ("engine: vita bench", c_engine_vita_bench, "todo/vita-port.md 0; backends/vita/bench_main.cpp"),
     ("engine: gles backend", c_engine_gles_backend, "todo/vita-port.md 0; backends/gles/glesrender.cpp"),
+    ("engine: gles post no copy", c_engine_gles_post_no_copy, "todo/remaster.md The Vita's pack; backends/gles/glesrender_remaster.inl"),
     ("engine: gles grade present", c_engine_gles_grade_present, "todo/remaster.md The Vita's pack; backends/gles/glesrender.cpp"),
     ("engine: gles parts", c_engine_gles_parts, "todo/vita-port.md The bench; backends/gles/glesrender.cpp"),
     ("engine: gles state cache", c_engine_gles_state_cache, "todo/optimization.md 17; backends/gles/glesrender.cpp"),

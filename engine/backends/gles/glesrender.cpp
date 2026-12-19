@@ -66,6 +66,7 @@
 // and the probe's own build line do.
 #if defined(__vita__)
 #  include <vitaGL.h>
+#  include <vitashark.h>   // the compiler's log (`sharkSays`)
 #elif defined(__APPLE__)
 #  define GL_SILENCE_DEPRECATION 1
 #  include <OpenGL/gl.h>
@@ -799,6 +800,18 @@ void main() {
 }
 )";
 
+#if defined(__vita__)
+// THE VITA'S SHADER COMPILER's own words (vitaShaRK, Sony's libshacccg under
+// vitaGL): its errors and warnings into the log, a line each - vitaGL keeps
+// none without HAVE_SHARK_LOG, whose callback overran a 1 KB stack buffer on
+// the console (2026-12-19). Installed before the programs are built.
+void sharkSays(const char* msg, shark_log_level level, int line) {
+    if (level == SHARK_LOG_INFO) return;
+    std::fprintf(stderr, "gles: the shader compiler - %s at line %d: %.300s\n",
+                 level == SHARK_LOG_ERROR ? "ERROR" : "warning", line, msg ? msg : "(no message)");
+}
+#endif
+
 GLuint compile(GLenum kind, const char* prelude, const char* body) {
     const GLuint s = glCreateShader(kind);
     const char* src[2] = {prelude, body};
@@ -826,17 +839,26 @@ GLuint link(const char* vs, const char* fs,
     glAttachShader(p, f);
     for (const auto& [loc, name] : attribs) glBindAttribLocation(p, loc, name);
     glLinkProgram(p);
-    glDeleteShader(v);
-    glDeleteShader(f);
     GLint ok = 0;
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
         char log[2048] = {0};
         glGetProgramInfoLog(p, sizeof log - 1, nullptr, log);
         std::fprintf(stderr, "gles: program link failed:\n%s\n", log);
+        // ...and each stage's own: vitaGL compiles at the LINK (its postponed
+        // mode), so a compiler's message is the shader's, read here
+        for (const GLuint sh : {v, f}) {
+            char slog[2048] = {0};
+            glGetShaderInfoLog(sh, sizeof slog - 1, nullptr, slog);
+            if (slog[0]) std::fprintf(stderr, "gles: the %s stage says:\n%s\n", sh == v ? "vertex" : "fragment", slog);
+        }
+        glDeleteShader(v);
+        glDeleteShader(f);
         glDeleteProgram(p);
         return 0;
     }
+    glDeleteShader(v);
+    glDeleteShader(f);
     return p;
 }
 
@@ -1107,9 +1129,19 @@ public:
     RasterStats stats() const override { return st_; }
     const char* name() const override { return "gles2"; }
     // all but the ambient occlusion, the relief and the mist (`Renderer::takes`)
+    // THE ENHANCED PROGRAMS (per-pixel lighting, the mapped shadow) NOT ON THE
+    // VITA: turning per-pixel lighting on there crashed the game in vitaGL's
+    // `glLinkProgram` (the console, 2026-12-19 - the program compiled, its
+    // parameters read from a bad address). Refused, the options menu greys
+    // the two rows, until it is understood
+#if defined(__vita__)
+    static constexpr unsigned kTakesEnhanced = 0;
+#else
+    static constexpr unsigned kTakesEnhanced = omk::kTakesShadowMap | omk::kTakesPixelLights;
+#endif
     unsigned takes() const override {
         return omk::kTakesMultisample | omk::kTakesTextureFilter | omk::kTakesSupersample |
-               omk::kTakesAnisotropy | omk::kTakesShadowMap | omk::kTakesPixelLights | omk::kTakesUpscale |
+               omk::kTakesAnisotropy | kTakesEnhanced | omk::kTakesUpscale |
                omk::kTakesBloom | omk::kTakesGrade | omk::kTakesWater | omk::kTakesBodyTint |
                omk::kTakesEmitterLights | omk::kTakesTrilinear;
     }
@@ -1579,6 +1611,15 @@ private:
     bool poseSelfTest();
     bool usePosed(const Draw& d) const { return d.meshPose && d.meshPoses && posed_; }
     void useProgram(GLuint p) { if (curProg_ != p) { glUseProgram(p); curProg_ = p; } }
+    // the frame's finished picture: the post pass's own target where it wrote
+    // one (`postNoCopy_`), else the world target
+#if OMK_REMASTER
+    GLuint worldTex() const { return postOutLive_ ? postOut_ : colour_; }
+    GLuint worldFbo() const { return postOutLive_ ? postOutFbo_ : fbo_; }
+#else
+    GLuint worldTex() const { return colour_; }
+    GLuint worldFbo() const { return fbo_; }
+#endif
 
     // THE FRAME'S PARTS (`OMK_GLES_PARTS=word+word`, todo/vita-port.md "The
     // bench"), read every frame so the bench can step through them:
@@ -1734,6 +1775,13 @@ private:
     // readback (`readback`) is then UNGRADED: a frame the CPU composes shows
     // the shipped colours.
     bool   gradeInPresent_ = false;
+    // THE POST PASS WITHOUT ITS COPY (the Vita's, `runPost`): the glow and the
+    // final pass read `colour_` itself and the final one writes `postOut_` -
+    // which the present and the readback then take (`worldTex`) - instead of
+    // copying `colour_` out (vitaGL's copy is a glReadPixels) and writing back
+    bool   postNoCopy_ = false;
+    bool   postOutLive_ = false;        // this frame's picture is `postOut_`
+    GLuint postOut_ = 0, postOutFbo_ = 0;
     bool   gradeLeft_ = false;          // this frame's grade left to the present by `end`
     GLuint presentGrade_ = 0;
     GLint  gradeLut_ = -1, gradeLutN_ = -1;
@@ -2022,7 +2070,14 @@ bool GlesRenderer::linkScene() {
     const std::string vPosedXFit = vertexLightsFit(vPosedX), vPosedFit = vertexLightsFit(vPosed);
     vPosedX = vPosedXFit.c_str();
     vPosed = vPosedFit.c_str();
+#if defined(__vita__)
+    if (wantPixLights_ || wantShadowMap_)
+        std::printf("gles: per-pixel lighting and mapped shadows refused on the Vita (vitaGL's link crashed on "
+                    "their programs, 2026-12-19) - per vertex, the original's\n");
+    if (false) {
+#else
     if (wantPixLights_ || wantShadowMap_) {
+#endif
         prog_ = link(vSceneX, sceneFragX, {{kAttrPos, "aPos"}, {kAttrUV, "aUV"},
                                                 {kAttrCol, "aCol"}, {kAttrPhase, "aPhase"},
                                                 {kAttrNormal, "aNormal"}});
@@ -2041,6 +2096,31 @@ bool GlesRenderer::linkScene() {
         prog_ = link(vScene, sceneFrag, {{kAttrPos, "aPos"}, {kAttrUV, "aUV"},
                                               {kAttrCol, "aCol"}, {kAttrPhase, "aPhase"},
                                               {kAttrNormal, "aNormal"}});   // the remaster's variants read it
+#if OMK_REMASTER
+    // A VARIANT THE COMPILER REFUSES (the Vita's: its runtime compiler is not
+    // the desktops' nor the Quest's): the remaster's scene variants dropped -
+    // the water, the floors, the wet, the mist, the bloom's light map, the
+    // body light - SAID, and the plain programs linked, so the game draws
+    // instead of failing to start
+    if (!prog_ && (waterWant_ > 0.0f || bloom_ > 0.0f || bloomBuilt_ || tintWant_)) {
+        std::printf("gles: the remaster's scene variants did NOT build (the compiler's words in the .err) - "
+                    "asked: water/floors/wet/mist %d, bloom %d, body light %d - all refused; the plain programs "
+                    "instead\n", waterWant_ > 0.0f ? 1 : 0, bloom_ > 0.0f || bloomBuilt_ ? 1 : 0, tintWant_ ? 1 : 0);
+        omk::event("remaster.variants", {{"built", 0}});
+        waterWant_ = 0.0f;
+        bloom_ = 0.0f;
+        bloomBuilt_ = false;
+        tintWant_ = false;
+        sceneFragX = kSceneFragX; sceneFrag = kSceneFrag; vSceneX = kSceneVertX; vScene = kSceneVert;
+        vPosedX = kPosedVertX; vPosed = kPosedVert;
+        remasterSources(pointLit, sceneFragX, sceneFrag, vSceneX, vScene, vPosedX, vPosed);
+        static std::string plainPosed;   // (the posing program below reads it)
+        plainPosed = vertexLightsFit(vPosed);
+        vPosed = plainPosed.c_str();
+        prog_ = link(vScene, sceneFrag, {{kAttrPos, "aPos"}, {kAttrUV, "aUV"}, {kAttrCol, "aCol"},
+                                         {kAttrPhase, "aPhase"}, {kAttrNormal, "aNormal"}});
+    }
+#endif
     if (!prog_) return false;
     if (!enhanced) {
         // at start with the others, for the shader cache (above); a context
@@ -2457,6 +2537,9 @@ bool GlesRenderer::init(int w, int h) {
     fitSupersample(w, h);
     rw_ = rs(w_); rh_ = rs(h_);
     rgba_ = std::vector<unsigned char>();   // released, not cleared
+#if defined(__vita__)
+    shark_install_log_cb(sharkSays);
+#endif
     if (!linkScene()) return false;
     present_ = link(kPresentVert, kPresentFrag, {{0, "aPos"}});
     if (!present_) return false;
@@ -2604,8 +2687,10 @@ void GlesRenderer::initLightPresent() {
 #if OMK_REMASTER
 #if defined(__vita__)
     gradeInPresent_ = true;
+    postNoCopy_ = true;
 #else
     gradeInPresent_ = omk::envFlag("OMK_GLES_GRADE_PRESENT");
+    postNoCopy_ = omk::envFlag("OMK_GLES_POST_NO_COPY");   // the Vita's post pass, on the Mac (engine: gles post no copy)
 #endif
     if (gradeInPresent_) {
         presentGrade_ = link(kPresentLightVert, kPresentGradeFrag, {{0, "aPos"}});
@@ -2907,7 +2992,13 @@ GlesRenderer::Uploaded GlesRenderer::uploadOne(const Texture& s, PackImage* rep,
     // times the texels it shows (the nearest level, bilinear in it: the
     // original's look, whose texels were the size they are drawn)
 #if defined(__vita__)
-    const bool packChain = blocks && repeat;
+    // ...BUT OFF BY DEFAULT (2026-12-19): with the chain, the console drew
+    // OTHER textures - the street's, in a restaurant loaded from a save, so
+    // memory those had held and nothing of this texture: the lower levels
+    // were read from where vitaGL had not put them (its UBC mip layout against
+    // the SGX's, not understood). `OMK_GLES_PACK_MIPS=1` takes the chain again
+    static const bool packMips = omk::envInt("OMK_GLES_PACK_MIPS", 0) != 0;
+    const bool packChain = packMips && blocks && repeat;
 #else
     const bool packChain = false;
 #endif
@@ -3517,6 +3608,9 @@ void GlesRenderer::begin(const View& view) {
     }
     ++frameNo_;
     readParts();
+#if OMK_REMASTER
+    postOutLive_ = false;   // `runPost` sets it again this frame
+#endif
     if (frameFromPresent_ != presentSeq_) { frameFromPresent_ = presentSeq_; ++frameSeq_; }
     flushEvery_ = omk::envInt("OMK_GL_FLUSH", 0);
 #if OMK_GLES_TIMER
@@ -4359,7 +4453,7 @@ const Surface& GlesRenderer::readback() {
     if (upscale_ > 1.0f) fsrPass(picH_ > 0 ? picH_ : h_);
     const int readW = upscale_ > 1.0f ? w_ : rw_, readH = upscale_ > 1.0f ? h_ : rh_;
     rgba_.resize(static_cast<std::size_t>(readW) * readH * 4);
-    glBindFramebuffer(GL_FRAMEBUFFER, upscale_ > 1.0f ? rcasFbo_ : fbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, upscale_ > 1.0f ? rcasFbo_ : worldFbo());
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     const double t0 = glesClockMs();
     glReadPixels(0, 0, readW, readH, GL_RGBA, GL_UNSIGNED_BYTE, rgba_.data());
@@ -4510,7 +4604,7 @@ bool GlesRenderer::presentWorld(int vy, int vh, int frameW, int frameH, int winW
         drawPresent(rcasTex_, w_, vh, w_, h_, true, true, dst, winW, winH);
         return true;
     }
-    drawPresent(colour_, w_, vh, w_, h_, true, true, dst, winW, winH);
+    drawPresent(worldTex(), w_, vh, w_, h_, true, true, dst, winW, winH);
     return true;
 }
 

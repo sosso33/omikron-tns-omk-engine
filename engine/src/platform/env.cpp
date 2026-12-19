@@ -21,7 +21,7 @@ constexpr const char* kSwitches[] = {
     "OMK_AUDIO_DEVICE",         // the world's audio device opened in a --frames run too, which never opens it (engine: sdl3)
     "OMK_BENCH_FIXED",          // =1 the bench's run steps 1/30 s a frame whatever the frame took, on a fixed seed: one pass, replayed (engine: bench replay)
     "OMK_BENCH_SHOTS",          // =<dir> the bench writes each step's last frame there (step-NN-WxH.bin, RGB565)
-    "OMK_BENCH_STEPS",          // =2,19,23 the bench runs only those steps (their numbers in the full list)
+    "OMK_BENCH_STEPS",          // =2,19,23 the bench runs only those steps (their numbers in the full list), or by name: a|b, `_` for a space
     "OMK_BENCH_VARY",           // =NAME=v1,v2 the bench's steps again under each value of that variable
     "OMK_BLOOM",                // run_vulkan: the remaster's bloom at S (engine: bloom and grade)
     "OMK_BODYLOG",              // log: every staged body's line every frame, culled or not (engine: beat handover)
@@ -76,11 +76,13 @@ constexpr const char* kSwitches[] = {
     "OMK_GLES_NO_HIGHP",        // GLES: the fragment stage taken for one with no highp float - the upscale refused (engine: gles upscale)
     "OMK_GLES_NO_LIGHT_CULL",   // GLES: every lit draw walks all the pass's lights, not those reaching its box (todo/optimization.md step 40)
     "OMK_GLES_NO_STATE_CACHE",  // GLES: the draw-state cache off (engine: gles state cache)
+    "OMK_GLES_PACK_MIPS",       // =1 the Vita: a pack texture's own mip chain (off by default: the console drew other textures through its lower levels)
     "OMK_GLES_PARTS",           // =word+word GLES: the frame's parts - special, light (the same picture; the two are the default, =0 the general programs), copy, half (instruments, a wrong one) (engine: gles parts)
+    "OMK_GLES_POST_NO_COPY",    // GLES: the post pass reads the world target where it is and writes its own, as the Vita draws it - no copy (engine: gles post no copy)
     "OMK_GLES_WINDUMP",         // =<path> GLES: the window's own picture written on the last frame (engine: gles overlay)
     "OMK_GL_COUNT",             // =1 the Vita's bench: the submit's time split between OMK, vitaGL and libgxm (platform/glcount.h); it slows the frame
     "OMK_GL_FLUSH",             // =N GLES hands its commands to the GPU (glFlush) every N draws - an instrument
-    "OMK_GL_RELAY",             // =1 the Vita: the GL calls queued and made on a render thread of their own, from the first swap (backends/vita/glrelay_vita.cpp); never with OMK_GL_COUNT
+    "OMK_GL_RELAY",             // =0 the Vita: the GL calls kept on the game's thread - by default queued and made on a render thread of their own, from the first swap (backends/vita/glrelay_vita.cpp); never with OMK_GL_COUNT
     "OMK_GPU_PRESENT_STATS",    // log: the GPU present's counts every 30 frames (engine: gpu present)
     "OMK_GPU_TIMES",            // Vulkan: the GPU's time per pass (shadow, reflection, scene, post), every 60 frames
     "OMK_GRADE",                // =<file.cube> run_vulkan: the remaster's grade (engine: bloom and grade)

@@ -1442,13 +1442,17 @@ game thread's work a frame, median):
 | Qalisar | 20.5 | 19.7 | 2.53 |
 | ARESTO14 | 11.3 | 11.3 | 0.67 |
 
+**ON BY DEFAULT since 2026-12-19** (`OMK_GL_RELAY=0` turns it off): the
+reader - the remaster's effects will load the game thread far more than the
+original mode measured here. Its remaster plan follows in `bench-plan.txt`.
+
 0 to 0.8 ms: since the lighter present the game never waits for the GPU
 (0.00 ms), and vitaGL's own calls are what the render thread takes - 0.7 to
 2.5 ms. The rest of `world begin..end` (3.4-8.9 ms) is OMK's own submit
-(uploads, the depth tie, the state cache). So it stays OFF by default, kept
-for the remaster's effects (the reader, 2026-12-19: "true while the game
+(uploads, the depth tie, the state cache). It was left OFF by default that
+day, for the remaster's effects (the reader, 2026-12-19: "true while the game
 stays in original mode, much less in remaster mode once the other effects
-are ported"). The `--framerate 60` lines measured nothing more: the bench
+are ported" - meaning: leave it ON; it is since). The `--framerate 60` lines measured nothing more: the bench
 paces at 30. For 60 fps (16.7 ms of work): ARESTO14 and Anekbah running are
 under it, Anekbah standing just over, Qalisar 20 ms (its submit 8.9,
 pedestrians and traffic 4.5).
@@ -1459,6 +1463,39 @@ the overlay frames' waits eat it; any GL call made off the list at run time
 through a pointer (none found - SDL's `vglGetProcAddress` is wrapped).
 
 ## 4. Traps met while writing this
+
+* **A FUNCTION'S `static` IS BUILT BEHIND A GUARD THAT CANNOT LOCK HERE**
+  (2026-12-19, the console leaving ARESTO14): with libstdc++'s threads
+  inactive, `__cxa_guard_acquire` seeing a second thread mid-initialisation
+  throws `recursive_init_error` - `abort`. Two pool workers' first blits at
+  once did it through an `omk::ThreadLocal` declared `static` in a function.
+  Lock and per-thread slots live at NAMESPACE scope (`engine: thread layer`
+  refuses an indented `static ThreadLocal` / `static Mutex`). An older
+  function-local static with a dynamic initialiser on a worker's path is the
+  same trap, not yet audited.
+* **WRONG TEXTURES IN THE REMASTER, from vitaGL's mip uploads** (the reader,
+  2026-12-19: on a load or a remaster/original switch only, gone with
+  `OMK_GLES_PACK_MIPS=0`). A compressed level is swizzled into the texture by
+  a QUEUED `sceGxmTransferCopy`; the next level reallocs the texture's memory
+  - a CPU copy of a level the transfer had not written yet, and a freed block
+  the transfer went on writing under another texture. `vita-vitagl-patch.py`
+  6 finishes the transfers before a level grows the memory - NOT ENOUGH, nor
+  a finish after every level: the reader then saw the STREET's textures in a
+  restaurant loaded from a save, textures not loaded there at all - memory
+  they had held, read through the lower levels. So the chain is left OUT on
+  the Vita by default (`OMK_GLES_PACK_MIPS=1` takes it); why vitaGL's UBC mip
+  levels are not where the SGX reads them is open. VITA3K DOES NOT SHOW IT
+  (2026-12-19, the same VPK, chain on, `games-resto.bin` slot 3 loaded from
+  the menu, the mode switched both ways: clean) - and that run's log shows
+  no street at all before the restaurant (GRID, then ARESTO14): so the
+  console's "street" is GPU memory left by an EARLIER run of the game, read
+  through levels the SGX looks for elsewhere than vitaGL wrote them - the
+  emulator's own sampler reads vitaGL's layout.
+* **THE VITA'S SHADER COMPILER refused the remaster's variants**: "a value
+  with the identifier 'y' has already been declared" (and 'x'), where GLSL
+  allows each. The variants' `x` / `y` locals renamed; the console says if
+  that was all. A refused variant now leaves the game on its plain programs
+  (`linkScene`), and vitaGL no longer dies on one (`vita-vitagl-patch.py` 3-5).
 
 * **EVERY std::mutex WAS A NO-OP ON THE CONSOLE until 2026-12-18.** libstdc++
   reaches pthread through WEAK references, and a weak reference pulls no

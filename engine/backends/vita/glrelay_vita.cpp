@@ -15,7 +15,7 @@
 // thread, in the order the game made them. vitaGL keeps no thread of its own
 // (its THREAD_SAFE check is compiled out).
 //
-// OFF unless `OMK_GL_RELAY=1` (args.txt), and never with `OMK_GL_COUNT` (the
+// ON unless `OMK_GL_RELAY=0` (args.txt), and never with `OMK_GL_COUNT` (the
 // counter's state is the game thread's). It starts at the FIRST SWAP: the
 // boot's setup - SDL's window, vitaGL's init, the programs - is made where it
 // always was. Off, a wrapper is the counter's (`glcount_vita.cpp`).
@@ -214,7 +214,10 @@ auto direct(bool draw, F f, A... a) {
 
 void start() {
     g_asked = true;
-    if (!omk::envOn("OMK_GL_RELAY")) return;
+    // ON BY DEFAULT (the reader, 2026-12-19: the remaster's effects will load the
+    // game thread more than the original mode the first bench measured);
+    // `OMK_GL_RELAY=0` keeps the calls on the game's thread
+    if (const char* e = omk::envStr("OMK_GL_RELAY"); e && *e == '0') return;
     if (omk::envOn("OMK_GL_COUNT")) {
         g_refused = true;
         std::printf("gl relay: refused - OMK_GL_COUNT times the calls on the game's thread\n");

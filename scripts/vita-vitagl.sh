@@ -50,8 +50,8 @@ fi
 # libshacccg.suprx at all (todo/vita-port.md, "precompiled shaders").
 # And the second: vitaGL leaves 16 MB of CDRAM and of PHYCONT to the system,
 # which the films' hardware decoder needs (todo/handoff-vita-port.md 3b).
-git -C "$src" checkout -q -- source/custom_shaders.c source/vgl.c
-python3 "$here/scripts/vita-vitagl-patch.py" "$src/source/custom_shaders.c" "$src/source/vgl.c"
+git -C "$src" checkout -q -- source/custom_shaders.c source/vgl.c source/utils/gpu_utils.c
+python3 "$here/scripts/vita-vitagl-patch.py" "$src/source/custom_shaders.c" "$src/source/vgl.c" "$src/source/utils/gpu_utils.c"
 
 make -C "$src" clean >/dev/null 2>&1 || true
 make -C "$src" -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)" \

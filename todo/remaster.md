@@ -3218,6 +3218,20 @@ A CONSOLE:
   dust (no water variant) - it had become a texture under any remaster;
 * the Mac draws Anekbah from the archive through S3TC (`OMK_FORCE_BC_CODECS=1`).
 
+**THE QUEST'S EFFECTS ON THE VITA, 2026-12-19** (the reader: *"ajoute les
+effets manquants à partir du code quest, génère un banc de tests avec le mode
+remaster"*): the Vita's preset now takes the GLES effects the Quest draws -
+bloom 1.6, water 0.6, floors 1 (one level), wet 1, rain3d 1, mist 0.5, body
+light 1, fx light 1, rounded bodies 0.75; not the relief nor the AO (GLES
+draws neither), not the preload. They were compiled in already; what the
+Vita needed is THE POST PASS WITHOUT ITS COPY (`postNoCopy_`): vitaGL's
+`glCopyTexSubImage2D` is a `glReadPixels`, so there the glow and the final
+pass read the world target where it is (LINEAR for them, as the copy is) and
+the final pass writes a target of its own, which the present and the
+readback take - the copying pass's picture to the byte (`engine: gles post no
+copy`). NOT YET RUN ON A CONSOLE: the bench's remaster plan
+(`bench-plan.txt`) prices each effect, the shower and the render thread.
+
 To learn on the console: the upload time of a city's BC textures (vitaGL
 re-allocates a chain at each level it is handed), the GPU time with them
 (the bench: 512 textures read at their level), the films' CPU conversion at

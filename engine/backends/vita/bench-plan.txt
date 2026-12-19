@@ -4,28 +4,26 @@
 # file ux0:data/omk/bench/auto makes it start itself again - not yet seen to work.)
 # One run a line; `--env NAME=VALUE` sets a variable for that run.
 #
-# THE RENDER THREAD (`OMK_GL_RELAY=1`, todo/vita-port.md "The render thread"):
-# each place as the game plays it, the relay off then on - the work is the
-# game thread's, and with the relay a "render thread" line gives that
-# thread's own frame (both must fit it). Then two at 60 fps. With
-# ux0:data/omk/remaster on the card these run in the remaster.
-# (The plan before it, the GPU's frame by parts, and the first one are in this
-# file's history - their results in todo/vita-port.md "The bench".)
+# THE REMASTER (2026-12-19): the Vita's preset now the Quest's GLES effects -
+# the bloom, the water and the floors, the wet floors, the rain in 3D, the
+# mist, the bodies' and the emitters' light, the rounded bodies - with
+# ux0:data/omk/remaster on the card. Each place: the original, the remaster,
+# each effect off in turn, the pack alone, and where it rains the shower
+# held (`rain`) with its two heaviest parts off; then the same place with the
+# render thread OFF (`OMK_GL_RELAY=0` - it is on by default now), and once
+# without the rounded bodies (`--smooth 0`, not a bench step of its own).
+# Steps by NAME (`OMK_BENCH_STEPS`, `_` for a space). About 6 minutes for a
+# long line, 1 for a short one.
+# (The plans before it are in this file's history; their results in
+# todo/vita-port.md.)
 
-# 1-2: Anekbah's street, standing in the crowd
---area 0 --stand 1804,0,-6890,336
---area 0 --stand 1804,0,-6890,336 --env OMK_GL_RELAY=1
-# 3-4: ...running through it
---area 0 --stand 1804,0,-6890,336 --hold 0*30,k200*900
---area 0 --stand 1804,0,-6890,336 --hold 0*30,k200*900 --env OMK_GL_RELAY=1
-# 5-6: Qalisar's neon street
---area 101 --stand 15300,0,-10050,270
---area 101 --stand 15300,0,-10050,270 --env OMK_GL_RELAY=1
-# 7-8: the restaurant ARESTO14
---area 217
---area 217 --env OMK_GL_RELAY=1
-# 9-12: Anekbah and Qalisar at 60 fps
---area 0 --stand 1804,0,-6890,336 --framerate 60
---area 0 --stand 1804,0,-6890,336 --framerate 60 --env OMK_GL_RELAY=1
---area 101 --stand 15300,0,-10050,270 --framerate 60
---area 101 --stand 15300,0,-10050,270 --framerate 60 --env OMK_GL_RELAY=1
+# 1-3: Anekbah's street, standing in the crowd
+--area 0 --stand 1804,0,-6890,336 --env OMK_BENCH_STEPS=original|remaster|remaster,_bloom_off|remaster,_bodylight_off|remaster,_floors_off|remaster,_fxlight_off|remaster,_mist_off|remaster,_rain3d_off|remaster,_water_off|remaster,_wet_off|remaster,_every_effect_off_(the_pack_alone)|rain|rain,_rain3d_off|rain,_wet_off
+--area 0 --stand 1804,0,-6890,336 --env OMK_GL_RELAY=0 --env OMK_BENCH_STEPS=original|remaster|rain
+--area 0 --stand 1804,0,-6890,336 --smooth 0 --env OMK_BENCH_STEPS=remaster|rain
+# 4-5: Qalisar's neon street (the restored shower)
+--area 101 --stand 15300,0,-10050,270 --env OMK_BENCH_STEPS=original|remaster|remaster,_bloom_off|remaster,_bodylight_off|remaster,_floors_off|remaster,_fxlight_off|remaster,_mist_off|remaster,_rain3d_off|remaster,_water_off|remaster,_wet_off|remaster,_every_effect_off_(the_pack_alone)|rain|rain,_rain3d_off|rain,_wet_off
+--area 101 --stand 15300,0,-10050,270 --env OMK_GL_RELAY=0 --env OMK_BENCH_STEPS=original|remaster|rain
+# 6-7: the restaurant ARESTO14
+--area 217 --env OMK_BENCH_STEPS=original|remaster|remaster,_bloom_off|remaster,_bodylight_off|remaster,_floors_off|remaster,_fxlight_off|remaster,_mist_off|remaster,_rain3d_off|remaster,_water_off|remaster,_wet_off|remaster,_every_effect_off_(the_pack_alone)
+--area 217 --env OMK_GL_RELAY=0 --env OMK_BENCH_STEPS=original|remaster

@@ -631,7 +631,9 @@ endif
 build/pad_probe: tools/pad_probe.cpp backends/sdl/sdlfront.cpp $(SRCOBJS)
 	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) $(SDL_DEFS) -Ibackends/sdl -o $@ tools/pad_probe.cpp backends/sdl/sdlfront.cpp $(SRCOBJS) $(SDL_LIBS)
 
-build/gles_probe: backends/gles/gles_probe.cpp backends/gles/glesrender.cpp $(SRCOBJS)
+# (the .inl files too: the remaster's half is included by glesrender.cpp - a
+# probe built before an edit to them tested the old code, 2026-12-19)
+build/gles_probe: backends/gles/gles_probe.cpp backends/gles/glesrender.cpp $(wildcard backends/gles/*.inl) $(SRCOBJS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -o $@ backends/gles/gles_probe.cpp \
 	    backends/gles/glesrender.cpp $(SRCOBJS) -framework OpenGL

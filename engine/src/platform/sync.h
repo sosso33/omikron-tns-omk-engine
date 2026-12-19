@@ -72,6 +72,11 @@ inline ThreadId thisThread() { return {}; }
 // as long as the program - the game's, the pool's workers, a renderer's -
 // not for short jobs: a 17th thread aborts, said (`verify.py: engine: thread
 // layer` keeps std's threading out of the rest of the tree).
+// AT NAMESPACE SCOPE, never a function's `static` - nor an `omk::Mutex`: a
+// function's static is built at its first call behind libstdc++'s guard,
+// which cannot lock on the Vita, so two threads' first calls at once ABORT
+// there (`recursive_init_error`; the console, 2026-12-19). The check refuses
+// both inside a function.
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>

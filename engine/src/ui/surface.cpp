@@ -127,6 +127,13 @@ int g_spriteMu = 0;
 std::vector<SpriteCache> g_sprites;   // a handful: the screens' big sprites
 long g_spriteTick = 0;
 omk::ThreadLocal<bool> t_spriteFilling;   // (`platform/sync.h`: no `thread_local` outside the layer)
+// the blits' scratch, a copy a thread - AT NAMESPACE SCOPE: a function's
+// `static` is built at its first call behind a guard libstdc++ cannot lock on
+// the Vita, and two pool workers' first calls at once ABORTED there
+// (`recursive_init_error`, the console leaving ARESTO14, 2026-12-19)
+struct BlitCols { std::vector<int> near, x0, x1, wx; };
+omk::ThreadLocal<BlitCols> t_blitCols;
+omk::ThreadLocal<std::vector<std::int32_t>> t_blitRows;
 
 // A fingerprint of a rectangle's pixels: the 64-bit FNV-1a hash, fed one
 // 565 word at a time. Its two constants are the published ones
@@ -298,9 +305,7 @@ bool blt(Surface& dst, Rect dr, const Surface& src, Rect sr,
     // library call. Per pixel, the start menu scaled to 960x544 spends ~360 ms
     // a frame in them on the console. The same expressions, evaluated once per column
     // instead of once per pixel, so the output is byte-identical.
-    struct Cols { std::vector<int> near, x0, x1, wx; };
-    static omk::ThreadLocal<Cols> tCols;   // a copy a thread (`platform/sync.h`)
-    Cols& cols = tCols.get();
+    BlitCols& cols = t_blitCols.get();   // (`t_blitCols`, above)
     std::vector<int>& colNear = cols.near;
     std::vector<int>& colX0 = cols.x0;
     std::vector<int>& colX1 = cols.x1;
@@ -364,8 +369,7 @@ bool blt(Surface& dst, Rect dr, const Surface& src, Rect sr,
                 // below is plain int32 arithmetic the compiler vectorises
                 // this runner's own (`omk::ThreadLocal`: a copy a pool worker -
                 // on the Vita too, where a `thread_local` is one for all)
-                static omk::ThreadLocal<std::vector<std::int32_t>> tHr;
-                std::vector<std::int32_t>& hr = tHr.get();
+                std::vector<std::int32_t>& hr = t_blitRows.get();
                 hr.resize(static_cast<std::size_t>(n) * 3 * dw);
                 for (int k = 0; k < n; ++k) {
                     const std::uint16_t* row = &src.px[static_cast<std::size_t>(sr.top + first + k) * src.w + sr.left];

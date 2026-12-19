@@ -16,8 +16,9 @@ void GlesRenderer::runPost() {
             bloom_ = 0.0f; lutN_ = 0;
             return;
         }
-        std::printf("gles: the remaster's post-pass - bloom %.2f, grade %s\n",
-                    static_cast<double>(bloom_), lutN_ > 1 ? "on" : "off");
+        std::printf("gles: the remaster's post-pass - bloom %.2f, grade %s%s\n",
+                    static_cast<double>(bloom_), lutN_ > 1 ? "on" : "off",
+                    postNoCopy_ ? "; the frame read where it is, no copy (its own target)" : "");
         omk::event("remaster.post", {{"backend", "gles"}, {"bloom", static_cast<double>(bloom_)},
                                      {"grade", lutN_}});
         // its uniforms, looked up once
@@ -34,7 +35,17 @@ void GlesRenderer::runPost() {
     };
     const int gw = std::max(1, rw_ / 4), gh = std::max(1, rh_ / 4);
     if (postW_ != rw_ || postH_ != rh_) {
-        texture(postSrc_, rw_, rh_);
+        if (postNoCopy_) {
+            // the final pass's own target, NEAREST as `colour_` (the present
+            // samples it at its texel centres)
+            texture(postOut_, rw_, rh_);
+            texParams(GL_NEAREST, GL_CLAMP_TO_EDGE);
+            if (!postOutFbo_) glGenFramebuffers(1, &postOutFbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, postOutFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postOut_, 0);
+        } else {
+            texture(postSrc_, rw_, rh_);
+        }
         for (int k = 0; k < 2; ++k) {
             texture(glowTex_[k], gw, gh);
             if (!glowFbo_[k]) glGenFramebuffers(1, &glowFbo_[k]);
@@ -44,10 +55,20 @@ void GlesRenderer::runPost() {
         postW_ = rw_; postH_ = rh_;
     }
     lutUpload();
-    // the frame, copied out of the world target
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    glBindTexture(GL_TEXTURE_2D, postSrc_);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, rw_, rh_);
+    // the frame, copied out of the world target - or, without the copy, read
+    // where it is and the final pass written to `postOut_`
+    const GLuint src = postNoCopy_ ? colour_ : postSrc_;
+    if (postNoCopy_) {
+        // read as the copy is: LINEAR (the glow's taps fall between texels),
+        // NEAREST again for the present after
+        glBindTexture(GL_TEXTURE_2D, colour_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        glBindTexture(GL_TEXTURE_2D, postSrc_);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, rw_, rh_);
+    }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
@@ -76,7 +97,7 @@ void GlesRenderer::runPost() {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     };
     if (glow) {
-        pass(glowFbo_[0], gw, gh, postSrc_, rw_, rh_, 0, 0, 0);
+        pass(glowFbo_[0], gw, gh, src, rw_, rh_, 0, 0, 0);
         pass(glowFbo_[1], gw, gh, glowTex_[0], gw, gh, 1, 0, 1);
         pass(glowFbo_[0], gw, gh, glowTex_[1], gw, gh, 0, 1, 1);
         // THE HALOS at the glow's size into glow B (mode 3), the frame's
@@ -91,7 +112,13 @@ void GlesRenderer::runPost() {
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, lutTex_ ? lutTex_ : glowTex_[0]);
     glActiveTexture(GL_TEXTURE0);
-    pass(fbo_, rw_, rh_, postSrc_, rw_, rh_, 0, 0, 2);
+    pass(postNoCopy_ ? postOutFbo_ : fbo_, rw_, rh_, src, rw_, rh_, 0, 0, 2);
+    postOutLive_ = postNoCopy_;
+    if (postNoCopy_) {
+        glBindTexture(GL_TEXTURE_2D, colour_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
     glEnable(GL_DEPTH_TEST);
     forgetState();
     lastEmis_ = 0;
@@ -1021,6 +1048,8 @@ void GlesRenderer::remasterLightMap(const Tex& t) {
 void GlesRenderer::remasterRelease() {
     if (postProg_) glDeleteProgram(postProg_);
     if (postSrc_) deleteTextures(1, &postSrc_);
+    if (postOut_) deleteTextures(1, &postOut_);
+    if (postOutFbo_) glDeleteFramebuffers(1, &postOutFbo_);
     for (int k = 0; k < 2; ++k) {
         if (glowTex_[k]) deleteTextures(1, &glowTex_[k]);
         if (glowFbo_[k]) glDeleteFramebuffers(1, &glowFbo_[k]);

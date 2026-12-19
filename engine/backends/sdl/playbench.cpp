@@ -319,7 +319,9 @@ void PlayState::benchSetup() {
         const std::string spec = only;
         std::vector<BenchRun::Step> kept;
         if (spec.find('|') != std::string::npos || spec.find_first_not_of("0123456789,") != std::string::npos) {
-            const std::string names = "|" + spec + "|";
+            // (`_` stands for a space: a plan line's words are split at spaces)
+            std::string names = "|" + spec + "|";
+            for (char& c : names) if (c == '_') c = ' ';
             for (const auto& st : b.steps)
                 if (names.find("|" + st.name + "|") != std::string::npos) kept.push_back(st);
         } else {

@@ -130,6 +130,10 @@ void main() {
 }
 )";
 
+// (NO LOCAL NAMED `x` OR `y` in these texts: the Vita's compiler refused
+// the variants - "a value with the identifier 'y' has already been declared",
+// and 'x' - though GLSL allows each where it stood (2026-12-19). Renamed
+// `sx`/`sy`, `rx`, `wetLum`, `q`; the names are all that changed.)
 // THE LIGHTS' STREAKS on a wet floor, `scene.frag`'s `streakOf` and its
 // constants - keep the two in step
 constexpr const char* kStreakGlsl =
@@ -153,8 +157,8 @@ constexpr const char* kStreakGlsl =
     "    vec3 h = normalize(l + v);\n"
     "    float hn = -h.y;\n"
     "    if (hn <= 1e-3) return vec3(0.0);\n"
-    "    float x = dot(h, t) / hn, y = dot(h, b) / hn;\n"
-    "    float s = exp(-(x * x / (kStreakLong * kStreakLong) + y * y / (kStreakWide * kStreakWide)));\n"
+    "    float sx = dot(h, t) / hn, sy = dot(h, b) / hn;\n"
+    "    float s = exp(-(sx * sx / (kStreakLong * kStreakLong) + sy * sy / (kStreakWide * kStreakWide)));\n"
     "    float fall = 1.0 - smoothstep(0.6 * kStreakFar, kStreakFar, dl);\n"
     "    return colourI.rgb * min(colourI.a, kStreakIMax) * (s * fall);\n"
     "}\n";
@@ -191,8 +195,8 @@ constexpr const char* kDustGlsl =
     "    p *= 17.0;\n"
     "    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));\n"
     "}\n"
-    "float dustNoise(vec3 x) {\n"
-    "    vec3 i = floor(x), f = fract(x);\n"
+    "float dustNoise(vec3 q) {\n"
+    "    vec3 i = floor(q), f = fract(q);\n"
     "    f = f * f * (3.0 - 2.0 * f);\n"
     "    return mix(mix(mix(dustHash(i), dustHash(i + vec3(1.0, 0.0, 0.0)), f.x),\n"
     "                   mix(dustHash(i + vec3(0.0, 1.0, 0.0)), dustHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),\n"
@@ -321,12 +325,12 @@ constexpr const char* kRipplesGlsl =
     "            float life = fract(clock / 64.0 + h.z * 4.0);\n"
     "            vec2 d = p - (cc + 0.15 + 0.7 * h.xy) * cell;\n"
     "            float r = length(d);\n"
-    "            float x = (r - life * (24.0 + 24.0 * fract(h.z * 13.0))) / 3.0;\n"
-    "            if (abs(x) < 1.0) {\n"
+    "            float rx = (r - life * (24.0 + 24.0 * fract(h.z * 13.0))) / 3.0;\n"
+    "            if (abs(rx) < 1.0) {\n"
     "                float a = (1.0 - life) * (1.0 - life) * smoothstep(0.0, 0.1, life);\n"
-    "                float u = 1.0 - x * x;\n"
+    "                float u = 1.0 - rx * rx;\n"
     "                g.z += u * u * a;\n"
-    "                g.xy += d / max(r, 0.001) * (-4.0 * x * u) * a * 0.5;\n"
+    "                g.xy += d / max(r, 0.001) * (-4.0 * rx * u) * a * 0.5;\n"
     "            }\n"
     "        }\n"
     "    return g;\n"
@@ -423,8 +427,8 @@ std::string waterVariant(const std::string& frag) {
     // programs have no `vNrm`), in beads on its texture
     if (le != std::string::npos)
         s.insert(le + 2, "    if (uWetBody > 0.5 && uWet > 0.0) {\n"
-                         "        float y = dot(c, vec3(0.299, 0.587, 0.114));\n"
-                         "        c = max(mix(vec3(y), c, 1.0 + kWetBodySat * uWet), 0.0) * (1.0 - kWetBodyDark * uWet);\n"
+                         "        float wetLum = dot(c, vec3(0.299, 0.587, 0.114));\n"
+                         "        c = max(mix(vec3(wetLum), c, 1.0 + kWetBodySat * uWet), 0.0) * (1.0 - kWetBodyDark * uWet);\n"
                          "        vec3 nB = normalize(vBodyN), v = normalize(vToEye);\n"
                          "        float bead = smoothstep(kWetBodyBeadLo, kWetBodyBeadHi, dustNoise(vec3(vUV * kWetBodyBeadScale, 0.5)));\n"
                          "        float rim = pow(1.0 - abs(dot(nB, v)), kWetBodyRim) * mix(kWetBodyRimFilm, 1.0, bead);\n"

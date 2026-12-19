@@ -18,6 +18,22 @@ int depthSlice(float z) {
     return std::clamp(static_cast<int>(t * kLightSlices), 0, kLightSlices - 1);
 }
 
+namespace {
+// THE SCRATCH, kept from frame to frame - a copy a thread (`omk::ThreadLocal`,
+// `platform/sync.h`: a renderer bins on its own thread). AT NAMESPACE SCOPE:
+// a function's `static` is built at its first call behind a guard libstdc++
+// cannot lock on the Vita, and two threads' first calls at once abort there
+// (`recursive_init_error` - the console, 2026-12-19)
+struct BinRect { int x0, y0, x1, y1; int s0 = 0, s1 = kLightSlices - 1; };
+struct BinSpans { std::vector<float> x0, x1, y0, y1; };
+struct BinEntry { std::uint32_t cluster; float dd; std::uint32_t idx; };
+struct BinSort { std::vector<std::uint32_t> first, cursor; std::vector<std::pair<float, std::uint32_t>> sorted; };
+ThreadLocal<std::vector<BinRect>> tRects;
+ThreadLocal<BinSpans> tSpans;
+ThreadLocal<std::vector<BinEntry>> tEntries;
+ThreadLocal<BinSort> tSort;
+}  // namespace
+
 void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLight> points, LightTiles& out) {
     const int tile = std::max(kLightTile, (pxW + kMaxAcross - 1) / kMaxAcross);
     out.tile = tile;
@@ -31,13 +47,10 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
     cameraBasis(cam, s, u, f, tanH, tanV);
     const float sx = static_cast<float>(pxW) * 0.5f, sy = static_cast<float>(pxH) * 0.5f;
     // each light's tile rectangle and its depth slices
-    struct Rect { int x0, y0, x1, y1; int s0 = 0, s1 = kLightSlices - 1; };
-    // the SCRATCH is kept from frame to frame, a copy a thread (`omk::ThreadLocal`,
-    // `platform/sync.h`: a renderer bins on its own thread): one vector a
-    // cluster - ~37k of them at 4K - was allocated and freed every frame
-    static ThreadLocal<std::vector<Rect>> tRects;
-    std::vector<Rect>& rects = tRects.get();
-    rects.assign(points.size(), Rect{1, 1, 0, 0});
+    // the scratch (`tRects`, above): one vector a cluster - ~37k of them at 4K
+    // - was allocated and freed every frame
+    std::vector<BinRect>& rects = tRects.get();
+    rects.assign(points.size(), BinRect{1, 1, 0, 0});
     for (std::size_t i = 0; i < points.size(); ++i) {
         const auto& l = points[i];
         const float d[3] = {l.pos[0] - cam.eye[0], l.pos[1] - cam.eye[1], l.pos[2] - cam.eye[2]};
@@ -46,7 +59,7 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
         const float vz = f[0] * d[0] + f[1] * d[1] + f[2] * d[2];
         const float r = l.radiusA;
         if (vz + r <= kNearCut) continue;                 // wholly behind the eye
-        Rect& q = rects[i];
+        BinRect& q = rects[i];
         q.s0 = depthSlice(vz - r);
         q.s1 = depthSlice(vz + r);
         if (vz - r <= kNearCut * 4.0f) {                   // the eye in or near it: every tile
@@ -77,9 +90,7 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
     for (int z = 1; z <= kLightSlices; ++z)
         zs[z] = kSliceNear * std::pow(F, static_cast<float>(z) / static_cast<float>(kLightSlices));
     zs[kLightSlices] = 1e9f;   // the last slice runs on to the clip
-    struct Spans { std::vector<float> x0, x1, y0, y1; };
-    static ThreadLocal<Spans> tSpans;
-    Spans& spans = tSpans.get();
+    BinSpans& spans = tSpans.get();
     std::vector<float>& cx0 = spans.x0;
     std::vector<float>& cx1 = spans.x1;
     std::vector<float>& cy0 = spans.y0;
@@ -106,12 +117,10 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
     // every (cluster, distance, light) in the order found - by light, so a
     // cluster's own entries keep the order its list had - then placed by
     // cluster with a STABLE counting sort: the words are the same, bit for bit
-    struct Entry { std::uint32_t cluster; float dd; std::uint32_t idx; };
-    static ThreadLocal<std::vector<Entry>> tEntries;
-    std::vector<Entry>& entries = tEntries.get();
+    std::vector<BinEntry>& entries = tEntries.get();
     entries.clear();
     for (std::size_t i = 0; i < points.size(); ++i) {
-        const Rect& q = rects[i];
+        const BinRect& q = rects[i];
         if (q.x0 > q.x1 || q.y0 > q.y1) continue;
         const auto& l = points[i];
         const float d[3] = {l.pos[0] - cam.eye[0], l.pos[1] - cam.eye[1], l.pos[2] - cam.eye[2]};
@@ -140,18 +149,16 @@ void binLights(const RCamera& cam, int pxW, int pxH, std::span<const View::GpuLi
             }
         }
     }
-    struct Sort { std::vector<std::uint32_t> first, cursor; std::vector<std::pair<float, std::uint32_t>> sorted; };
-    static ThreadLocal<Sort> tSort;
-    Sort& sortScratch = tSort.get();
+    BinSort& sortScratch = tSort.get();
     std::vector<std::uint32_t>& first = sortScratch.first;
     std::vector<std::uint32_t>& cursor = sortScratch.cursor;
     std::vector<std::pair<float, std::uint32_t>>& sorted = sortScratch.sorted;
     first.assign(tiles + 1, 0);
-    for (const Entry& e : entries) ++first[e.cluster + 1];
+    for (const BinEntry& e : entries) ++first[e.cluster + 1];
     for (std::size_t t = 0; t < tiles; ++t) first[t + 1] += first[t];
     cursor.assign(first.begin(), first.end() - 1);
     sorted.resize(entries.size());
-    for (const Entry& e : entries) sorted[cursor[e.cluster]++] = {e.dd, e.idx};
+    for (const BinEntry& e : entries) sorted[cursor[e.cluster]++] = {e.dd, e.idx};
     out.words.assign(4 + 2 * tiles, 0);
     out.words.reserve(4 + 2 * tiles + sorted.size());
     out.words[0] = static_cast<std::uint32_t>(out.across);
