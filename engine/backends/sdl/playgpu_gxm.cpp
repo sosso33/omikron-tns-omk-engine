@@ -20,6 +20,7 @@ namespace omk {
 Renderer* makeGxmRenderer();
 bool gxmPresentWorld(Renderer*, int vy, int vh);
 bool gxmPresentSurface(Renderer*, const Surface&);
+bool gxmPresentOverlay(Renderer*, const Surface& s, const unsigned char* mask, const float fade[4], int vy, int vh);
 void gxmSetVsync(Renderer*, bool on);
 std::string gxmReport(Renderer*);
 }
@@ -55,7 +56,23 @@ bool PlayState::OMK_GPU_FN(gpuPresentSurface)(const omk::Surface& pic) {
 }
 
 void PlayState::OMK_GPU_FN(gpuPresentVerify)(bool&) {}
-void PlayState::OMK_GPU_FN(gpuPresentOverlay)(bool&) {}   // G2 (`todo/gxm.md`): the overlay planes
+// THE INTERFACE AS AN OVERLAY (`todo/gxm.md` G2, deko3d's glue): a frame the
+// soft gate keeps on the GPU - a HUD, a subtitle, a conversation - is the
+// world presented as it is with the CPU's frame blended over it, its world
+// pixels the key, instead of a readback and a CPU composite
+void PlayState::OMK_GPU_FN(gpuPresentOverlay)(bool& presentedWorld) {
+    if (!overlayFrame || !vkRen) return;
+    static std::vector<std::uint8_t> ovMask, ovMaskRow;
+    static std::vector<std::uint64_t> ovMaskBlocks;
+    omk::resolveOverlayPlanes(fb.px.data(), fb.w, fb.h, g_ov, ovMask, ovMaskRow, ovMaskBlocks);
+    presentedWorld = omk::gxmPresentOverlay(vkRen, fb, ovMask.data(), ovFade, gpuVy, gpuVh);
+    static bool refusedTold = false;
+    if (!presentedWorld && !refusedTold) {
+        refusedTold = true;
+        std::printf("gxm: the overlay REFUSED at frame %ld (frame %dx%d) - composed on the CPU\n", frameNo, fb.w,
+                    fb.h);
+    }
+}
 
 void PlayState::OMK_GPU_FN(gpuPresentWorld)(bool& presentedWorld) {
     if (vkRen && !presentedWorld) presentedWorld = omk::gxmPresentWorld(vkRen, gpuVy, gpuVh);
@@ -65,7 +82,15 @@ bool PlayState::OMK_GPU_FN(gpuWorldOnWindow)() {
     return vkRen && world_ == vkRen;
 }
 
-void PlayState::OMK_GPU_FN(gpuOverlayDecision)(const char*&) { overlayFrame = false; }
+void PlayState::OMK_GPU_FN(gpuOverlayDecision)(const char*& keep) {
+    static const bool noOverlay = omk::envFlag("OMK_NO_OVERLAY");
+    overlayFrame = softGate && !noOverlay && !verifyGpuPresent && gpuWorldOnWindow();
+    if (overlayFrame) {
+        static std::string overlayWhy;   // the statistics name the soft gate behind it
+        overlayWhy = std::string("overlay (") + keep + ")";
+        keep = overlayWhy.c_str();
+    }
+}
 void PlayState::OMK_GPU_FN(gpuResize)(int, int, bool&) {}   // one screen, one size
 bool PlayState::OMK_GPU_FN(gpuDriverRow)(std::vector<std::string>& drivers) {
     if (vkRen) { drivers.push_back("libgxm"); return true; }

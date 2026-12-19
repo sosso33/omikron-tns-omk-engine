@@ -34,13 +34,22 @@ vertex, the same arithmetic, so the picture is the GLES backend's.
 |---|---|---|
 | G0 | the build: `-DOMK_VITA_GXM=ON`, `make vita-gxm` (title OMKE00004), no vitaGL linked; IME and films without vitaGL | written 2026-12-19 |
 | G1 | first light: the scene (cutout, fog, grey, shimmer, the three blends, the per-run cull), the texture pool (RGBA8 linear, keyed), the present (GLES's light 565 dither) of the world and of a composed surface, `readback`, the IME's frame | written 2026-12-19, to try in Vita3K |
-| G2 | the interface as an OVERLAY (GLES's / deko3d's planes): no readback when a HUD is up | |
-| G3 | the GPU's poses (`posesBodies`), the depth tie (`drawsTie`) - the CPU's two biggest costs GLES already moved | |
-| G4 | the texture pack: BC1/BC3 (`SCE_GXM_TEXTURE_FORMAT_UBC1/UBC3`, swizzled) WITH mip levels, laid out as libgxm reads them - the mips vitaGL got wrong | |
-| G5 | the remaster: bloom and grade in the present, water, wet floors, the 3D rain, the mist (GLES's `_remaster.inl` passes in Cg) | |
+| G2 | the interface as an OVERLAY (GLES's / deko3d's planes): the CPU's frame C (565) and its M (8 bits) blended `C + world * M` (ONE, SRC_ALPHA) over the world in the present's scene - no readback when a HUD is up | written 2026-12-19; builds, not yet SEEN (the bench draws no interface) |
+| G3 | the GPU's poses (`posesBodies`, `kPosedVert` in Cg: 32 slots, 8 lights, the body light's tint) and the depth tie settled once (`bakeDepthTie`: losers' phase -8192, drawn two 16-bit window steps back) | written 2026-12-19; Vita3K's bench: pedestrians/traffic 4.5 -> 0.8 ms, main pool 18 -> 8 MB |
+| G4 | the texture pack: BC1/BC3 (UBC1/UBC3) and the light maps' BC4 (UBC4), SWIZZLED ON THE CPU, synchronously, WITH their mip chain (`OMK_GXM_PACK_MIPS=N` caps it) | written 2026-12-19; Vita3K: 31 of 35 from the pack, the switch to the original re-uploads; the console's mips to SEE |
+| G5 | the remaster: bloom (the light map in alpha, down/blur at a quarter, screen-blended in the present), the city grade (LUT in the present), the mist, the body light, the WATER variant (wet film, puddles, trickles, ripples, streaks, the reflection, veils, dust, wet bodies, snow) and the reflection's pass (`drawWaterScene`, the floors' at half size) | written 2026-12-19; the remaster step runs in Vita3K; the RAIN step loses Vita3K's Vulkan device - and so does the GLES build's, the same step: the emulator's limit, the console to try |
 | G6 | the bench: GPU time from the notifications, the frame's split, `--bench` lines | |
 
-## What G1 does NOT do, and says so
+## What is NOT done yet
+
+* `drawTwoReflections` (the second reflecting level) and `secondLevelSeen`: no.
+* The dust's and veils' SCREEN pass (GLES's `remasterDustPass`, once a pixel):
+  here they are drawn per draw, as GLES does without it - more fragment work.
+* The emitters' per-pixel lights, the relief, the AO, the upscale, MSAA: no
+  (`takes()` says which; GLES refuses the per-pixel ones on the Vita too).
+* The bench's GPU time (G6).
+
+## What G1 did NOT do, and said so
 
 Each answers "no" through the `Renderer` boundary, so the frontend does what
 it does for a backend without it (`PORTING` A2): posing on the CPU, the tie on
@@ -49,6 +58,13 @@ and composed), no pack textures, no remaster passes, no MSAA. A geometry past
 `kMaxIndex` corners (2^19) is skipped with one line.
 
 ## Traps (from Rayman 3's port and the SDK)
+
+* LOAD libshacccg BEFORE the pools: its `module_start` takes main memory
+  (0x80024302 once the pool had it), and the render target wants some too -
+  the main pool is the largest granted minus 8 MB.
+* The SDK's SDL2 is vitaGL's: `vglstub_vita.cpp` satisfies its GL names.
+* Vita3K cannot be the judge of the heaviest frames: the rain step's 14 KB
+  fragment programs lose its Vulkan device (MoltenVK), GLES's as much.
 
 * `sceGxmProgramParameterGetResourceIndex` gives an attribute's register;
   the stream's stride is the vertex's size.

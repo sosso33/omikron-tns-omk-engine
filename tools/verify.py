@@ -54141,6 +54141,8 @@ def c_licence_headers():
     # 724: + `engine/backends/vita/benchplan.h`, `benchplan_test.cpp` (the Vita's
     # bench plan) and `tools/bench_compare.py` (its reports side by side)
     # 733: + `engine/src/platform/glrelay.h` (the render thread's totals, for the bench).
+    # 737: + the libgxm backend (`todo/gxm.md`): `engine/backends/gxm/gxmrender.cpp`,
+    # `gxmshaders.inl`, `engine/backends/sdl/playgpu_gxm.cpp`, `engine/backends/vita/vglstub_vita.cpp`.
     # 732: + `engine/backends/vita/glrelay_vita.cpp`, `glrelay_list.inl` (the
     # Vita's render thread, todo/vita-port.md "The render thread", 2026-12-18).
     # 730: + `scripts/vita-remaster.sh` (the Vita's remaster laid out for its
@@ -54148,7 +54150,7 @@ def c_licence_headers():
     # 729: + `engine/src/platform/glcount.h`, `glcount.cpp`, `engine/backends/vita/
     # glcount_vita.cpp`, `glcount_list.inl`, `glcount_test.cpp` (the submit's time split)
     return (authored, sorted(missing), len(vendored), mislabelled), \
-           (733, [], 10, []), \
+           (737, [], 10, []), \
            "authored source files under tools/, engine/src, engine/tools, " \
            "engine/backends and scripts/; those MISSING the SPDX tag; " \
            "vendored files in engine/third_party; and vendored files wrongly " \

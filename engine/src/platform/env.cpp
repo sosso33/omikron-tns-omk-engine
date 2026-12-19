@@ -87,6 +87,8 @@ constexpr const char* kSwitches[] = {
     "OMK_GPU_TIMES",            // Vulkan: the GPU's time per pass (shadow, reflection, scene, post), every 60 frames
     "OMK_GRADE",                // =<file.cube> run_vulkan: the remaster's grade (engine: bloom and grade)
     "OMK_GUNMAN_FEET",          // A/B: a gunman on his shoot clips seated by his FEET on the walkable floor, the old reading (todo/drift-audit.md M6)
+    "OMK_GXM_CULL_SIGN",        // =-1 the Vita's libgxm build: the hardware cull turned round (todo/gxm.md "the cull")
+    "OMK_GXM_PACK_MIPS",        // =N the Vita's libgxm build: the most mip levels a pack texture keeps, 1 none (default: its whole chain; todo/gxm.md G4)
     "OMK_HEAP_CHECK",           // =1 every new block guarded and listed, the guards read after each frame phase
     "OMK_HIDDEN_WINDOW",        // the GPU window created hidden, the present kept - for profiling (engine: gles overlay)
     "OMK_KOTRACE",              // =1 log: a knocked-out fighter's channel, tick by tick
