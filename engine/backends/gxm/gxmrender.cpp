@@ -323,6 +323,10 @@ public:
     void end() override;
     const Surface& readback() override;
     RasterStats stats() const override { return st_; }
+    // G6, THE BENCH: the GPU's time where it is waited for (`OMK_GLES_GPU_WAIT=1`,
+    // GLES's instrument on the Vita, the same meaning), and the frame's split
+    double gpuFrameMs() const override { return gpuMs_; }
+    std::string benchNote() const override;
     const char* name() const override { return "gxm"; }
     bool setTextureFilter(int mode) override { filter_ = mode >= 1 ? 1 : 0; return true; }
     // G4: the TEXTURE PACK's replacements, BC1/BC3 with their mip chains
@@ -535,6 +539,12 @@ private:
     Surface fb_;
     std::vector<unsigned char> rgba_;
     long draws_ = 0, frames_ = 0;
+    // G6's counters, since the last `benchNote` (the bench's step)
+    double gpuMs_ = -1.0;
+    bool gpuWait_ = false;
+    mutable double noteWaitMs_ = 0.0, noteSubmitMs_ = 0.0, noteGpuMs_ = 0.0;
+    mutable long noteFrames_ = 0, noteDraws_ = 0, noteUploadBytes_ = 0, noteGpuFrames_ = 0;
+    static double nowMs() { return static_cast<double>(sceKernelGetProcessTimeWide()) / 1000.0; }
     // the frame's last scene's notification, and the display buffer's scene
     void beginWorldScene();
     void endScene(const SceGxmNotification* n);
@@ -816,6 +826,8 @@ bool GxmRenderer::init(int w, int h) {
     // kept whole unless `OMK_GXM_PACK_MIPS=N` says how many levels (1: none)
     texturePack().setCodecs(kCodecBc);
     packMipLevels_ = std::max(1, static_cast<int>(envInt("OMK_GXM_PACK_MIPS", 16)));
+    gpuWait_ = envOn("OMK_GLES_GPU_WAIT");
+    if (gpuWait_) std::printf("gxm: the GPU waited for each frame (OMK_GLES_GPU_WAIT) - its time measured, the frames serialised\n");
     ready_ = true;
     std::printf("gxm: ready - %dx%d, CDRAM pool %u MB, main pool %u MB, %d buffers\n", w_, h_, kCdramPool >> 20,
                 pools_[kMain].size >> 20, kBuffers);
@@ -1274,6 +1286,12 @@ void GxmRenderer::begin(const View& v) {
 
 void GxmRenderer::submit(const Draw& d) {
     if (!ready_ || !inScene_ || !d.geo || !d.count) return;
+    struct Timed {   // the draw's CPU time, into the bench's split
+        double t0;
+        double& sum;
+        ~Timed() { sum += nowMs() - t0; }
+    } timed{nowMs(), noteSubmitMs_};
+    ++noteDraws_;
     const Geometry* g = d.geo;
     if (g->corners.size() > kMaxIndex) {
         static bool told = false;
@@ -1478,6 +1496,7 @@ bool GxmRenderer::vertexBuffer(const Geometry* g, Vbo*& out) {
             return false;
         }
     }
+    noteUploadBytes_ += static_cast<long>(bytes);
     auto* o = reinterpret_cast<GpuVert*>(ptr(vb.b));
     for (std::size_t k = 0; k < g->corners.size(); ++k) {
         const Corner& c = g->corners[k];
@@ -1604,6 +1623,16 @@ void GxmRenderer::finishFrame(bool dialog) {
         up.displaySyncObject = sync_[back_];
         sceCommonDialogUpdate(&up);
     }
+    // THE GPU WAITED FOR (`OMK_GLES_GPU_WAIT=1`, GLES's Vita instrument): the
+    // SGX renders a scene once it is ended - the world's just before this
+    // present - so the wait is nearly all of the frame's GPU time
+    if (gpuWait_) {
+        const double t0 = nowMs();
+        sceGxmFinish(ctx_);
+        gpuMs_ = nowMs() - t0;
+        noteGpuMs_ += gpuMs_;
+        ++noteGpuFrames_;
+    }
     sceGxmPadHeartbeat(&displaySurf_[back_], sync_[back_]);
     DisplayData dd{display_[back_]};
     sceGxmDisplayQueueAddEntry(sync_[front_], sync_[back_], &dd);
@@ -1611,11 +1640,14 @@ void GxmRenderer::finishFrame(bool dialog) {
     back_ = (back_ + 1) % kBuffers;
     ++frame_;
     ++frames_;
+    ++noteFrames_;
     if (frame_ >= kBuffers) {
         SceGxmNotification w;
         w.address = &notify_[frame_ % kBuffers];
         w.value = static_cast<unsigned>(frame_ - kBuffers + 1);
-        sceGxmNotificationWait(&w);
+        const double t0 = nowMs();
+        sceGxmNotificationWait(&w);   // the frame in flight's slot: the GPU behind
+        noteWaitMs_ += nowMs() - t0;
         collect(frame_ - kBuffers + 1);
     }
     worldDrawn_ = false;
@@ -1780,6 +1812,24 @@ const Surface& GxmRenderer::readback() {
         else for (int x = 0; x < w_; ++x) dst[x] = rgb565(rgba_[4 * x], rgba_[4 * x + 1], rgba_[4 * x + 2]);
     }
     return fb_;
+}
+
+// THE BENCH's line (`Renderer::benchNote`, G6): a frame's mean since the last
+// call - the slot's wait (the GPU behind the CPU), the draws' CPU time, the
+// vertices uploaded - and the pools
+std::string GxmRenderer::benchNote() const {
+    const double n = noteFrames_ > 0 ? static_cast<double>(noteFrames_) : 1.0;
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "libgxm - a frame: %.0f draws, their CPU %.2f ms, the frame in flight waited %.2f ms, %.0f KB of "
+                  "vertices uploaded%s; CDRAM %.1f MB, main %.1f of %u MB",
+                  static_cast<double>(noteDraws_) / n, noteSubmitMs_ / n, noteWaitMs_ / n,
+                  static_cast<double>(noteUploadBytes_) / 1024.0 / n,
+                  noteGpuFrames_ ? (" (GPU waited for: " + std::to_string(noteGpuMs_ / static_cast<double>(noteGpuFrames_)).substr(0, 5) + " ms)").c_str() : "",
+                  pools_[kCdram].used / 1048576.0, pools_[kMain].used / 1048576.0, pools_[kMain].size >> 20);
+    noteWaitMs_ = noteSubmitMs_ = noteGpuMs_ = 0.0;
+    noteFrames_ = noteDraws_ = noteUploadBytes_ = noteGpuFrames_ = 0;
+    return b;
 }
 
 std::string GxmRenderer::report() {
