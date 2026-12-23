@@ -1,0 +1,2 @@
+# a set name = the city whose grade it takes (omk-play --grade DIR)
+AAPKAYL = ANEKBAH

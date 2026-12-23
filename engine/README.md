@@ -351,8 +351,8 @@ build/OMK.app/Contents/MacOS/omk-play ../fr ../tables --fullscreen
                                              # this way (todo/remaster.md: the
                                              # bare binary's GPU clock drop)
 make noremaster                              # the viewers WITHOUT the remaster
-                                             # (REMASTER=0, what the Vita, 3DS
-                                             # and classic Mac build) into
+                                             # (REMASTER=0, what the 3DS and
+                                             # classic Mac build) into
                                              # build/noremaster/ - todo/remaster.md
 build/omk-play ../fr ../tables --scene Aapkayl          # V swaps the backend
 build/omk-play ../fr ../tables --scene Aapkayl \
@@ -462,6 +462,36 @@ The drift that hides is measured, not assumed: **0.00195 units** at worst,
 **5.4e-08** relative — one float32 epsilon, three parts in 100000 of a body.
 That is RECONSTRUCTION's "diff decisions, not numbers" with a number on it,
 and every later slice will meet the same thing.
+
+## Other builds and portability
+
+| target | what it builds |
+|---|---|
+| `make play` | `build/omk-play`: Vulkan where there is a device, else software (`--software` forces it) |
+| `make play-gles` | `build/omk-play-gles`, the OpenGL ES path the Vita and the Quest use |
+| `make app` | `build/OMK.app` (macOS): run it this way at 4K, since a bare binary's GPU clock can be held low |
+| `make windows` | the Windows viewer, by mingw-w64 (below) |
+| `make release` | without the instruments and the profiler |
+| `make noremaster` | the viewers without the remaster |
+| `make hardened` | every tool with the standard library's bounds checks (below) |
+
+`omk-play --profile run.prof` records a frame-by-frame profile that
+`tools/omkprof.py` reads (`todo/debug-tools.md`); `--bench` measures each
+setting over the same frames, and `tools/bench_compare.py` compares two runs.
+
+The game code asks which machine it is on in `src/platform/` only, apart from
+one `#if` for the Switch in `o3de/lighttiles.h`; the rest is in the backends,
+behind `omk::Frontend`. Known to need attention on Windows and Linux desktops:
+
+* **Case-sensitive filesystems.** `DataFs` resolves every lookup
+  case-insensitively; the **Python readers do not**, so some of `tools/` will
+  fail there unless the data tree is normalised first.
+* **The golden-trace rig is macOS only**: `tools/goldentrace.py` drives the
+  original under CrossOver and captures with `screencapture`. Its checks skip
+  without it.
+* **Vulkan runs through MoltenVK on the Mac.** OMK talks only to the loader,
+  so a native driver should need no change; that is untested.
+* **`scripts/install-deps.sh`'s Linux branches** are written, not exercised.
 
 ## Building and proving it
 

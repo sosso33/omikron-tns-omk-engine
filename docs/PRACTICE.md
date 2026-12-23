@@ -27,6 +27,8 @@ section or trap you need. CLAUDE.md §0 is the reading budget.
 | docs/BOOT.md | ~2k | launch → FLIS movies → aventure.scx → the frame loop, the 30 fps clock |
 | docs/STREET_LIFE.md | ~4k | the people on a city street: the `.OPT` pedestrians and the density option, the authored extras (scene programs), the crowd push; `todo/street-life.md` is the plan |
 | engine/README.md | ~70k | NEVER whole; §"Coverage" for what is/isn't ported, §"Building and proving it" for the check recipes; grep otherwise |
+| remaster/ | small | the remaster's settings, a ready `--remaster` preset (`grades/`, written by `omktexpack.py grades DIR --depth 1.2`), and the README that says how a player makes the packs; no pixel of the game in it |
+| docs/ENHANCEMENTS.md | ~1k | the enhancements pictured, each with its limits (out of the README, 2026-12-23) |
 | tables/README.md | small | what each tables/*.json is and how it is regenerated |
 | readable/README.md, readable/INDEX.md | small / index | finding a decompiled function by name or address |
 | todo/handoff.md | ~3k | **read FIRST on a new machine**: how to point `omk.conf` at the inputs, where the current task stands, what nobody has watched, and the traps that cost time in the session that wrote it |

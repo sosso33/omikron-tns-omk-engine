@@ -1,0 +1,2 @@
+# a set name = the share of its painted light kept under the emitters' lights
+QALISAR = 0.5

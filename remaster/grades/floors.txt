@@ -1,0 +1,12 @@
+# THE REFLECTING FLOORS - which floors mirror the scene, and how much
+# (omk-play's --floors; `o3de/floorreflect.h`). One plane a frame: the listed
+# floor's level below the eye with the most of it near, the water first.
+#
+#   SET TEXTURE = STRENGTH       # 0..1, times --floors (the preset's 1)
+#
+# `texpack_tool floors <set.3DO>` lists a set's level floors by texture and area.
+#
+# QALISAR - a first draft, 2026-10-21: the neon street wet, its raised walks less.
+Qalisar BATITR09 = 0.5
+Qalisar CATITR03 = 0.5
+Qalisar CATITR02 = 0.35
