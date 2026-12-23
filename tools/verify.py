@@ -25274,6 +25274,12 @@ def c_engine_save_write():
     try:
         subprocess.run([binp, fx, rs, out, tab], capture_output=True)
         raw = open(out, "rb").read()
+        # `writeSaveFile`'s one exception, in a made-up tree: refused without
+        # the magic, refused cut short, allowed new, allowed over a save;
+        # IAM/AREA and IAM/GAMES/x refused, a path outside allowed,
+        # `safeOutputPath` still refusing; then a 5000-byte file there kept
+        r = subprocess.run([binp, "--place", tmp], capture_output=True, text=True)
+        place = tuple(int(x) for x in r.stdout.split("place:")[-1].split())
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     o = 0
@@ -25299,12 +25305,13 @@ def c_engine_save_write():
     dirfirst = takes()
     thumb   = take(5)                    # size, then four packed words
     return (created, header, slot, name, ident, quant, stored, drift, sweep,
-            pair, life, dirn, dirfirst, thumb), \
+            pair, life, dirn, dirfirst, thumb, place), \
            ((8402344, 1, 0), (0, -1), (0, -1), "hereIsTheProfileName",
             (52, 2566060, 237, 57), (4, 4, 4), (23727, 6757, -7825, 112),
             -100, (60001, 30000, 15113, 0, 15113), (4, 4), (1, 3), (2, 1),
             "hereIsTheProfileName",
-            (24576, 0x7C00, 0x03E0, 0x001F, 0x7FFF)), \
+            (24576, 0x7C00, 0x03E0, 0x001F, 0x7FFF),
+            (0, 0, 1, 1, 0, 0, 1, 0, 0, 5000)), \
            "a created file's size, its magic and how many of its 256 slots " \
            "are in use; how many of the 3496 header bytes the settings " \
            "serialiser cannot put back (and the first); the same for a slot " \
@@ -25323,7 +25330,8 @@ def c_engine_save_write():
            "empties; the named slots and distinct profiles SaveDir_Build " \
            "finds in a file this writer produced, and the first name; then " \
            "the thumbnail's size and RGB565 F800/07E0/001F/FFFF packed into " \
-           "its X1R5G5B5"
+           "its X1R5G5B5; and which writes `writeSaveFile` allows into a made-up " \
+           "IAM/ - only a whole save, to GAMES, over nothing or a whole save"
 
 
 def c_engine_save_screen_present():

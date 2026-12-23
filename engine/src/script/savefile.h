@@ -195,7 +195,8 @@ std::optional<SaveSlot> readSaveSlotAt(const std::string& path, int slot);
 // once already (CLAUDE.md 1).  So the port keeps its saves outside the data
 // tree and falls back to the shipped (empty) `IAM/GAMES` for READING, so a
 // fresh run still sees what the game would.  Everything about the file's
-// CONTENT is the engine's; only its location is not.
+// CONTENT is the engine's; only its location is not.  `--saves` naming the
+// game's own `IAM/GAMES` puts it back there (`writeSaveFile`, below).
 // `todo/save-support.md`.
 
 // The 3496 bytes `sub_41F4C0` writes: a zeroed block with the magic and every
@@ -269,7 +270,12 @@ std::vector<std::uint16_t> readSaveThumbAt(const std::string& path, int slot);
 std::vector<std::byte> readSaveFile(const std::string& writablePath,
                                     const std::string& shippedPath,
                                     std::string* usedPath = nullptr);
+// THE EXCEPTION: `--saves <game>/IAM/GAMES`, the original's own file, is
+// written when asked for by that path - a whole save over nothing or over a
+// whole save. `safeOutputPath` still refuses it to everything else.
 bool writeSaveFile(const std::string& path, std::span<const std::byte> file);
+// Whether `path` is a game tree's own save file, `.../IAM/GAMES` (any case).
+bool isGameSavePath(const std::string& path);
 // WHICH FILE a reader means - `readSaveFile`'s choice without the read: the
 // writable file once it holds anything, else the shipped one.
 std::string saveFileInUse(const std::string& writablePath, const std::string& shippedPath);

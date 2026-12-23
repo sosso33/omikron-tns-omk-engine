@@ -82,6 +82,8 @@ int PlayState::setupSession() {
     if (!configNamed) {
         const auto cut = savesPath.find_last_of("/\\");
         configFile = (cut == std::string::npos ? std::string() : savesPath.substr(0, cut + 1)) + "omk.ini";
+        // ...but never into the game's tree, when the saves are its own file
+        if (omk::isGameSavePath(savesPath)) configFile = "omk-saves/omk.ini";
     }
     ini = omk::loadOptionsFile(configFile);
     if (ini.loaded)

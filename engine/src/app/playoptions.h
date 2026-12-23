@@ -77,7 +77,8 @@ struct PlayOptions {
     // input and a shipped file was destroyed once already (CLAUDE.md 1).  So
     // the file lives outside the tree and READING falls back to the shipped
     // one, which means a checkout that has never been saved into still sees
-    // the (empty) directory the game would see.  `--saves FILE` moves it.
+    // the (empty) directory the game would see.  `--saves FILE` moves it - to
+    // the game's own `IAM/GAMES` too, the one exception (`writeSaveFile`).
     std::string savesPath = "omk-saves/GAMES";
     // Which slot of it to load.  -1 is "no slot asked for", which is not the
     // same as slot 0: asking for a slot is asking to RESUME, and that starts

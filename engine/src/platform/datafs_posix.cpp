@@ -51,7 +51,14 @@ std::vector<std::string> listNames(const std::string& dir) {
 
 std::string comparablePath(const std::string& path) {
     std::error_code ec;
-    return fs::weakly_canonical(fs::path(path), ec).string();
+    // forward slashes everywhere: `safeOutputPath` looks for "/IAM/", and
+    // Windows' own form has backslashes, which it would never match
+    const fs::path canon = fs::weakly_canonical(fs::path(path), ec);
+    if (!ec) return canon.generic_string();
+    // it fails on some Windows drives (seen under CrossOver, on a file not
+    // made yet), and its empty path would pass every location test
+    const fs::path abs = fs::absolute(fs::path(path), ec);
+    return (ec ? fs::path(path) : abs).lexically_normal().generic_string();
 }
 
 bool openRead(const std::string& path, long&, void*& file) {
@@ -67,8 +74,13 @@ void closeFile(long, void* file) {
 
 long long readAt(long, void* file, std::uint64_t offset, std::byte* dst, std::size_t n) {
     std::FILE* f = static_cast<std::FILE*>(file);
-    // an archive is far under 2 GB (`IAM\AREA` 1.2 MB), so `long` holds it
+    // the shipped archives are far under 2 GB, a remaster texture pack may not
+    // be - and Windows' `long` is 32 bits even in a 64-bit program
+#ifdef _WIN32
+    if (_fseeki64(f, static_cast<long long>(offset), SEEK_SET) != 0) return -1;
+#else
     if (std::fseek(f, static_cast<long>(offset), SEEK_SET) != 0) return -1;
+#endif
     std::size_t got = 0;
     while (got < n) {
         const std::size_t r = std::fread(dst + got, 1, n - got, f);

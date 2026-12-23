@@ -469,7 +469,18 @@ and every later slice will meet the same thing.
 cd engine && make                     # needs only a C++20 compiler
 python3 ../tools/verify.py            # `engine: 3DT` runs the differential
 make hardened                         # every tool again, bounds-checked (below)
+make windows-sdl && make windows      # omk-play.exe, by mingw-w64 (below)
 ```
+
+**`make windows`** (2026-12-23) cross-compiles the viewer for Windows x86_64
+into `build/windows/`, with `SDL3.dll` beside it: the Vulkan build where glslc
+and the Vulkan headers are present, the software one otherwise.
+`make windows-sdl` fetches SDL's pinned mingw package first;
+`make windows-tools` builds every tool. Run under CrossOver only. Two things
+Windows does differently, both in `platform/datafs_posix.cpp`: `long` is 32
+bits, so a seek past 2 GB needs `_fseeki64`, and paths come back with
+backslashes (or, from a failed `weakly_canonical`, empty), which
+`safeOutputPath`'s location test did not match.
 
 **`make hardened`** (2026-10-08, after a code audit found five readers whose
 size guard a crafted file wrapped) rebuilds every tool into `build/hardened/`

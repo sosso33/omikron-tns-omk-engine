@@ -926,7 +926,10 @@ deliberate deviation: it does **not** write `IAM\GAMES` inside the game
 directory, because `gamedata/` is input and `omk::safeOutputPath` refuses any
 path under the shipped tree (CLAUDE.md §1). Saves go to a writable root
 outside it and reading falls back to the shipped file, so a tree never saved
-into still shows what the game would show. `verify.py: engine: save write`.
+into still shows what the game would show. The one exception (2026-12-23) is
+asked for by name: `--saves <game>/IAM/GAMES` shares the original's own file,
+and `writeSaveFile` then writes it - only a whole save, over nothing or over
+another whole save. `verify.py: engine: save write`.
 
 ### 8c. You cannot save anywhere — the save points
 

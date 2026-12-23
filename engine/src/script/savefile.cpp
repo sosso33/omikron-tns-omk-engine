@@ -3,9 +3,12 @@
 #include "script/savefile.h"
 
 #include "platform/datafs.h"
+#include "platform/hostfs.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <string>
 
 namespace omk {
 namespace {
@@ -331,8 +334,35 @@ std::vector<std::byte> readSaveBytes(const std::string& path, std::size_t offset
 namespace { std::uint32_t g_saveFileWrites = 0; }
 std::uint32_t saveFileWrites() { return g_saveFileWrites; }
 
+bool isGameSavePath(const std::string& path) {
+    static const std::string kGameSave = "/IAM/GAMES";
+    std::string abs = hostfs::comparablePath(path);
+    for (auto& c : abs) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return abs.size() >= kGameSave.size() &&
+           abs.compare(abs.size() - kGameSave.size(), kGameSave.size(), kGameSave) == 0;
+}
+
+namespace {
+// THE ONE FILE of the game tree this port may write, and only a whole save
+// over nothing, an empty file or another whole save: a wrong path or a file
+// that was cut short is refused, never replaced.
+bool mayWriteGameSave(const std::string& path, std::span<const std::byte> file) {
+    if (file.size() != kSaveFileSize || !readSettingsBlock(file)) {
+        std::fprintf(stderr, "save: refusing to write %s: not a whole save file\n", path.c_str());
+        return false;
+    }
+    const long long there = fileSize(path);
+    if (there <= 0) return true;
+    if (there == static_cast<long long>(kSaveFileSize) &&
+        readSettingsBlock(readSaveBytes(path, 0, kSaveHeader))) return true;
+    std::fprintf(stderr, "save: refusing to replace %s: what is there is not a whole save file\n",
+                 path.c_str());
+    return false;
+}
+}  // namespace
+
 bool writeSaveFile(const std::string& path, std::span<const std::byte> file) {
-    if (!safeOutputPath(path)) return false;
+    if (isGameSavePath(path) ? !mayWriteGameSave(path, file) : !safeOutputPath(path)) return false;
     ++g_saveFileWrites;                  // before the write: a partial file is changed too
     const auto cut = path.find_last_of("/\\");
     if (cut != std::string::npos) makeDirectories(path.substr(0, cut));

@@ -398,6 +398,71 @@ else
 	@echo "make app: macOS only"
 endif
 
+# ---------------------------------------------------------------- WINDOWS
+#
+# `make windows`: the viewer cross-compiled with mingw-w64 (x86_64), into
+# build/windows/ with SDL3.dll beside it - its own object tree, like `release`.
+# With glslc and the Vulkan headers here it is the Vulkan build, otherwise the
+# software one. `make windows-tools` builds every tool the same way.
+# Optional like SDL: without the compiler or SDL it says so and exits 0.
+#
+# SDL is its mingw package, looked for in WIN_SDL; `make windows-sdl` downloads
+# the pinned release there and checks its SHA-256. The mingw runtime is linked
+# in (`-static`), so SDL3.dll is the only file to ship; vulkan-1.dll is the
+# graphics driver's.
+WIN_CXX     ?= x86_64-w64-mingw32-g++
+WIN_DLLTOOL ?= x86_64-w64-mingw32-dlltool
+WIN_SDL_VERSION := 3.4.18
+WIN_SDL_SHA256  := 049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf
+WIN_SDL     ?= build/windows-sdl/SDL3-$(WIN_SDL_VERSION)/x86_64-w64-mingw32
+WIN_HAVE_CXX := $(shell command -v $(WIN_CXX) 2>/dev/null)
+# the Vulkan headers ALONE: a host include directory that also holds the host's
+# own libc headers must never reach the cross compiler
+WIN_VK_INC  := $(if $(GLSLC),$(patsubst %/vulkan/vulkan_core.h,%,$(firstword $(wildcard \
+                 $(addsuffix /vulkan/vulkan_core.h,$(patsubst -I%,%,$(filter -I%,$(VK_CFLAGS))) /usr/include)))))
+WIN_FLAGS   := $(CXXFLAGS) -static
+WIN_MAKE     = $(MAKE) CXX=$(WIN_CXX) OBJDIR=build/obj-windows CXXFLAGS="$(WIN_FLAGS)"
+
+.PHONY: windows windows-tools windows-sdl
+windows-sdl:
+	@mkdir -p build/windows-sdl
+	curl -fsSL -o build/windows-sdl/sdl.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-$(WIN_SDL_VERSION)/SDL3-devel-$(WIN_SDL_VERSION)-mingw.tar.gz
+	cd build/windows-sdl && echo "$(WIN_SDL_SHA256)  sdl.tar.gz" | { shasum -a 256 -c - || sha256sum -c -; } && tar xzf sdl.tar.gz
+
+windows:
+ifeq ($(WIN_HAVE_CXX),)
+	@echo "no $(WIN_CXX) - the Windows build is optional (brew install mingw-w64)."
+else ifeq ($(wildcard $(WIN_SDL)/lib/libSDL3.dll.a),)
+	@echo "no SDL3 for mingw at WIN_SDL=$(WIN_SDL) - 'make windows-sdl' fetches it."
+else
+	@mkdir -p build/windows
+ifneq ($(WIN_VK_INC),)
+	@# the import library, from the header's own prototypes: no Windows SDK needed
+	@rm -rf build/windows-vk && mkdir -p build/windows-vk/include
+	@cp -RL $(WIN_VK_INC)/vulkan $(WIN_VK_INC)/vk_video build/windows-vk/include/
+	@{ echo "LIBRARY vulkan-1.dll"; echo EXPORTS; \
+	   grep -oE 'VKAPI_CALL vk[A-Za-z0-9]+' build/windows-vk/include/vulkan/vulkan_core.h | \
+	   sed 's/.* //' | sort -u; } > build/windows-vk/vulkan-1.def
+	@$(WIN_DLLTOOL) -d build/windows-vk/vulkan-1.def -l build/windows-vk/libvulkan-1.a
+endif
+	$(WIN_MAKE) play PLAY_BIN=build/windows/omk-play.exe \
+	    SDL_PKG=sdl3 SDL_CFLAGS=-I$(WIN_SDL)/include SDL_LIBS=$(WIN_SDL)/lib/libSDL3.dll.a \
+	    $(if $(WIN_VK_INC),VK_PKG=vulkan VK_CFLAGS=-Ibuild/windows-vk/include \
+	        VK_LIBS=build/windows-vk/libvulkan-1.a,VK_PKG= GLSLC=)
+	@cp $(WIN_SDL)/bin/SDL3.dll build/windows/
+endif
+
+windows-tools:
+ifeq ($(WIN_HAVE_CXX),)
+	@echo "no $(WIN_CXX) - the Windows build is optional (brew install mingw-w64)."
+else
+	$(WIN_MAKE) $(patsubst build/%,build/windows/%.exe,$(BINS))
+endif
+
+build/windows/%.exe: $(OBJDIR)/tools/%.o $(SRCOBJS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -o $@ $^
+
 # ------------------------------------------------------------ THE PS VITA
 #
 # `todo/vita-port.md`. The same rule as SDL and Vulkan: OPTIONAL, never in

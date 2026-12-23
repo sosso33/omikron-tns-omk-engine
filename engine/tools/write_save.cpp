@@ -33,7 +33,32 @@
 #include <string>
 #include <vector>
 
+// `--place <dir>`: `writeSaveFile`'s one exception, in a made-up game tree
+// under <dir> - never a real one. One `allowed` flag a case.
+int placeCases(const std::string& dir) {
+    const auto whole = omk::blankSaveFile(omk::defaultSettingsBlock());
+    const auto noMagic = std::vector<std::byte>(omk::kSaveFileSize, std::byte{0});
+    const auto cut = std::vector<std::byte>(whole.begin(), whole.begin() + 5000);
+    const std::string games = dir + "/IAM/GAMES";
+    const auto put = [&whole](const std::string& p) { return omk::writeSaveFile(p, whole) ? 1 : 0; };
+    const int noMagicNew = omk::writeSaveFile(games, noMagic) ? 1 : 0;
+    const int cutNew     = omk::writeSaveFile(games, cut) ? 1 : 0;
+    const int created    = put(games);
+    const int replaced   = put(games);
+    const int other      = put(dir + "/IAM/AREA");
+    const int deeper     = put(dir + "/IAM/GAMES/x");
+    const int elsewhere  = put(dir + "/saves/GAMES");
+    const int guard      = omk::safeOutputPath(games) ? 1 : 0;
+    // what is there is no whole save: it must survive
+    omk::writeWholeFile(games, cut.data(), cut.size());
+    const int overCut    = put(games);
+    std::printf("place: %d %d %d %d %d %d %d %d %d %lld\n", noMagicNew, cutNew, created, replaced,
+                other, deeper, elsewhere, guard, overCut, omk::fileSize(games));
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--place") == 0) return placeCases(argv[2]);
     if (argc < 4) {
         std::fprintf(stderr,
             "usage: write_save <save-appart.bin> <games-resto.bin> <out.bin> "

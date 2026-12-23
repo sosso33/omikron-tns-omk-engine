@@ -334,9 +334,13 @@ the backends, and the viewer's
 game code reaches its host only through `omk::Frontend`.
 
 **Desktop development is on macOS on Apple Silicon**, and the five machines
-in the table above each have their own build. **Windows and Linux desktops
-have never been tried**, so treat them as unexplored rather than supported.
-Four things are known in advance to need attention there:
+in the table above each have their own build. **Windows** is cross-compiled
+from here with mingw-w64 - `cd engine && make windows-sdl && make windows`, giving
+`build/windows/omk-play.exe` and its `SDL3.dll` - and has been run only under
+CrossOver (2026-12-23: a scene and a street, headless, a hundred-odd pixels
+from the Mac's picture); no real Windows machine and no MSVC build yet. **A Linux
+desktop has never been tried**, so treat it as unexplored rather than
+supported. Four things are known in advance to need attention there:
 
 * **Case-sensitive filesystems.** The game shipped with inconsistent casing
   because Win95 did not care, so the C++ `DataFs` resolves every lookup
@@ -375,6 +379,11 @@ action binding picks up an object in front of you; `build/omk-play --help`
 lists every key and every flag, including the harness flags (`--give`,
 `--scene-chunk`, `--sneak`, `--scx-play`…) that reach a flow without the
 script that would.
+
+Saved games go to `omk-saves/GAMES`, in the original's own format; until that
+file exists, the game's `IAM/GAMES` is read instead. To share one file with the
+original, name it: `--saves <game>/IAM/GAMES` - the only file of the game's
+tree the viewer will write. Back it up first.
 
 The same binary is also a free-look viewer for one set, which is how a
 rendering question gets answered by eye instead of by metric:

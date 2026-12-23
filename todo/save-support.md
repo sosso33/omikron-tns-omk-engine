@@ -72,6 +72,11 @@ does not exist, so the shipped (empty) directory is still what a fresh run
 sees. Labelled in the code as the deviation it is — everything about the FILE
 is the engine's, only its location is not.
 
+**The exception (2026-12-23, asked for by the reader)**: `--saves
+<game>/IAM/GAMES` writes the original's own file, to share saves with it.
+`writeSaveFile` allows that path alone, and only a whole save over nothing or
+over a whole save; `omk.ini` stays in `omk-saves/`.
+
 ---
 
 ## The steps
