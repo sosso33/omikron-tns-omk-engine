@@ -4,7 +4,7 @@ This folder is a ready-made `--remaster` preset, without any pack:
 
 ```sh
 cd engine && make play
-build/omk-play ../gamedata ../tables --remaster ../remaster
+build/omk-play /path/to/omikron ../tables --remaster ../remaster
 ```
 
 `F10` switches between the original and the remaster in play. Every effect has

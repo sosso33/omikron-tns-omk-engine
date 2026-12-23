@@ -4,7 +4,7 @@ r"""The interface subsystem's three compiled tables, read out of the engine.
 
 The UI is the one part of the game with no shipped file that describes it -
 there is no `.SCX` for a menu - so everything about it is compiled into
-`gamedata/Runtime 2.exe`. Three tables carry it, and each is read here at the
+`gamedata/Runtime.exe`. Three tables carry it, and each is read here at the
 address the code that walks it names, with the code's own bound as the end:
 
   screens()   0x004CB640, stride 92, bound `aNoOne_45`  - the 37 interface
@@ -32,7 +32,7 @@ import omkpaths
 import os, sys, struct
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = omkpaths.data("Runtime 2.exe")
+EXE = omkpaths.exe_path()
 
 # Table bases and ends, each taken from the loop in the function that walks it.
 SCREENS = (0x004CB640, 92, 0x004CC38C)      # UI_LoadScreen, bound aNoOne_45
@@ -56,7 +56,7 @@ PAGES = (0x004DD3D0, 104, 13)
 
 
 class Exe:
-    """Virtual-address reads into `gamedata/Runtime 2.exe`."""
+    """Virtual-address reads into `gamedata/Runtime.exe`."""
 
     def __init__(self, path=EXE):
         self.d = open(path, "rb").read()

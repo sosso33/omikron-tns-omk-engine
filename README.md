@@ -6,6 +6,9 @@ game's data formats is, and how that was established.
 
 The game itself is not included: OMK reads the data files of **your own copy**.
 
+[Play it](#play-it) · [What works](#what-works) · [Remaster](#remaster) ·
+[Platforms](#platforms) · [Develop](#develop) · [Documentation](#find-your-way)
+
 ![The original game and OMK on the same frame of dialogue 402](docs/images/original-vs-port-402.png)
 
 *Left, the original game; right, OMK at the same moment.*
@@ -18,36 +21,38 @@ audits the port row by row.
 
 ## Play it
 
-**1. Supply the game's data.** Put the data directory of your disc or GOG
-install at `gamedata/`, or point `OMK_DATA` or `omk.conf` at it (copy
-`omk.conf.example`; the viewer itself takes the path as its first argument).
-It must hold `IAM/`, `MESHES/`, `SCPTDATA/`, `MORPH/`, `SOUND/` and the
-engine's `Runtime.exe`.
-
-**2. Build.** You need a C++20 compiler, plus SDL2 or SDL3; Vulkan and `glslc`
-are optional. `./scripts/install-deps.sh` reports what is missing, and
-`--install` adds it.
+**1. Build.** You need a C++20 compiler, `make`, `pkg-config`, and SDL2 or
+SDL3. Vulkan and `glslc` are optional, and recommended.
 
 ```sh
+git clone https://github.com/sosso33/omikron-tns-omk-engine.git
+cd omikron-tns-omk-engine
+./scripts/install-deps.sh          # says what is missing; --install adds it
 cd engine && make play
 ```
 
-**3. Run.**
+**2. Run**, giving the path of your game's data: the folder of your disc or
+GOG install that holds `IAM/`, `MESHES/`, `SCPTDATA/`, `MORPH/` and `SOUNDS/`.
+A black screen usually means that path is wrong.
 
 ```sh
-build/omk-play ../gamedata ../tables
+build/omk-play /path/to/omikron ../tables
 ```
 
-| key | does |
-|---|---|
-| arrows, Shift | walk and turn, run |
-| `ENTER` | advance a conversation, choose, confirm |
-| `TAB` | open the sneak, Kay'l's device: inventory, memo, map, slider |
-| any key / `ALT` | skip one intro film / all of them |
-| `F10` / `F11` | original or remaster / full screen |
+**3. Play.** These are the game's own default keys; the options screen
+changes them, and pads work too.
 
-Pads work, and the options screen rebinds both. `omk-play --help` lists every
-key and flag; [`omk.ini.example`](omk.ini.example) every setting.
+| where | keys |
+|---|---|
+| on foot | arrows to move, `Shift` to run, `Enter` to act and talk, `Space` to jump, `Ctrl` to sidestep, `L` for first person |
+| the sneak (Kay'l's device) | `Tab` opens it: inventory, memo, map, slider |
+| shooting | arrows to move, mouse left to fire and right to jump, `Enter` to act |
+| fighting | arrows to move, jump and crouch; punches `Q` `W`, kicks `A` `S` (by position: `A` `Z`, `Q` `S` on AZERTY) |
+| films | any key skips one, `Alt` skips them all |
+| OMK's own | `F10` original or remaster, `F11` full screen |
+
+`omk-play --help` lists every flag, and [`omk.ini.example`](omk.ini.example)
+every setting.
 
 **Saves** go to `omk-saves/GAMES`, in the original's format. Until that file
 exists, the game's own `IAM/GAMES` is read. To share one file with the
@@ -98,7 +103,7 @@ light maps; with the full HD pack.*
 **It works straight away**, with the settings in this repository:
 
 ```sh
-build/omk-play ../gamedata ../tables --remaster ../remaster
+build/omk-play /path/to/omikron ../tables --remaster ../remaster
 ```
 
 The neons' glow and the HD art come from packs that **you generate from your
@@ -113,21 +118,22 @@ ambient occlusion are Vulkan only on the desktop.
 
 ## Platforms
 
-| machine | state | remaster | more |
-|---|---|---|---|
-| **macOS** (Apple Silicon) | where OMK is developed | yes | |
-| **Windows** | cross-compiled (`make windows-sdl && make windows`), run only under CrossOver so far | yes | [`engine/README.md`](engine/README.md#other-builds-and-portability) |
-| **Linux** | never tried; reports welcome | | [`engine/README.md`](engine/README.md#other-builds-and-portability) |
-| **PS Vita** | runs on the console, films to city | its own tier | [handoff](todo/handoff-vita-port.md), [libgxm](todo/gxm.md) |
-| **Nintendo Switch** | runs on the console at 30 fps, GLES or deko3d | its own tier | [port](todo/switch-port.md), [deko3d](todo/deko3d.md) |
-| **Meta Quest 2** | a prototype: immersive, 72 fps, Touch controllers | in each eye | [handoff](todo/handoff-quest-port.md) |
-| **Nintendo 3DS** | runs on a New 3DS, with optional stereoscopic 3D | no | [handoff](todo/handoff-3ds-port.md) |
-| **Classic Mac** (Mac OS 9, OS X 10.2–10.4) | runs on a real iBook G3 and iMac G3 | no | [handoff](todo/handoff-classic-mac.md) |
+| machine | state | remaster |
+|---|---|---|
+| **macOS** (Apple Silicon) | where OMK is developed | yes |
+| [**Windows**](engine/README.md#other-builds-and-portability) | cross-compiled with mingw-w64; not yet run on a real Windows machine | yes |
+| [**Linux**](engine/README.md#other-builds-and-portability) | never tried: reports are welcome | untried |
+| [**PS Vita**](todo/handoff-vita-port.md) | runs on the console, from the films to the city | its own tier |
+| [**Nintendo Switch**](todo/switch-port.md) | runs on the console at 30 fps | its own tier |
+| [**Meta Quest 2**](todo/handoff-quest-port.md) | a prototype: immersive, 72 fps, Touch controllers | in each eye |
+| [**Nintendo 3DS**](todo/handoff-3ds-port.md) | runs on a New 3DS, with optional stereoscopic 3D | no |
+| [**Classic Mac**](todo/handoff-classic-mac.md) (Mac OS 9, OS X 10.2–10.4) | runs on a real iBook G3 and iMac G3 | no |
 
 ## Develop
 
 `make` needs only a C++20 compiler, and every Python tool is standard library
-only. SDL and Vulkan are optional.
+only. The Python tools look for the game's data in `gamedata/`; to keep it
+elsewhere, copy `omk.conf.example` to `omk.conf` or set `OMK_DATA`.
 
 ```sh
 cd engine && make && cd ..                     # the engine and every tool
@@ -146,14 +152,11 @@ the number of failures.
 viewers read the data directly, for dialogues, cutscenes, menus, models and
 world scripts: `python3 tools/omkweb.py --port 8752`.
 
-**The executable.** Two builds of the engine shipped, both named
-`Runtime.exe`; every address here refers to the **no-CD** one. The tools find
-it by size, so rename nothing. Some checks also read an IDA listing of it. A
+**The executable.** Some tools read tables out of the game's `Runtime.exe`;
+the addresses in this repository are those of the build that does not ask for
+the CD (984,576 bytes). Some checks also read an IDA listing of it. A
 disassembly derives from the game's binary, so none is distributed here: make
 your own and set `OMK_ASM` and `OMK_CLEAN`, or let those checks skip.
-
-**`gamedata/` is input.** Tools refuse to write into it. The one exception is
-the save file, when you name it.
 
 ## Find your way
 

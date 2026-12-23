@@ -267,7 +267,7 @@ backends/remaster/       the viewer's REMASTER half (the packs and preset, a
                          (`todo/remaster.md` "The remaster switch").
 ```
 
-**`build/omk-play ../fr ../tables` LAUNCHES THE GAME**: the three FLIS movies
+**`build/omk-play ../gamedata ../tables` LAUNCHES THE GAME**: the three FLIS movies
 (any key skips one, ALT all three), then whatever screen AREA 118's own startup
 script asks for - the start menu - answered by a person, then the script
 resumes into its first conversation. The frontend does not know about screen
@@ -340,13 +340,13 @@ props or scene objects are drawn - only the decor set.
 
 ```bash
 make play                                    # + Vulkan when it is available
-build/omk-play ../fr ../tables                          # the game (Vulkan
+build/omk-play ../gamedata ../tables                          # the game (Vulkan
                                                         # when there is a
                                                         # device for it)
-build/omk-play ../fr ../tables --software               # the reference
-build/omk-play ../fr ../tables --fps                    # the frame rate
+build/omk-play ../gamedata ../tables --software               # the reference
+build/omk-play ../gamedata ../tables --fps                    # the frame rate
 make app                                     # macOS: build/OMK.app, the same
-build/OMK.app/Contents/MacOS/omk-play ../fr ../tables --fullscreen
+build/OMK.app/Contents/MacOS/omk-play ../gamedata ../tables --fullscreen
                                              # binary as a GAME - play at 4K
                                              # this way (todo/remaster.md: the
                                              # bare binary's GPU clock drop)
@@ -354,11 +354,11 @@ make noremaster                              # the viewers WITHOUT the remaster
                                              # (REMASTER=0, what the 3DS and
                                              # classic Mac build) into
                                              # build/noremaster/ - todo/remaster.md
-build/omk-play ../fr ../tables --scene Aapkayl          # V swaps the backend
-build/omk-play ../fr ../tables --scene Aapkayl \
+build/omk-play ../gamedata ../tables --scene Aapkayl          # V swaps the backend
+build/omk-play ../gamedata ../tables --scene Aapkayl \
     --eye 3526,1015,-905 --at 3412,1032,-882 --fov 83   # dialog 402's camera
-build/omk-play ../fr ../tables --scene Aapkayl --frames 1 --dump shot.bin
-make vulkan && build/run_vulkan ../fr ../gamedata/MESHES/DECORS/Aapkayl.3DO \
+build/omk-play ../gamedata ../tables --scene Aapkayl --frames 1 --dump shot.bin
+make vulkan && build/run_vulkan ../gamedata ../gamedata/MESHES/DECORS/Aapkayl.3DO \
     3526,1015,-905 3412,1032,-882 83 out.bin 640x352    # the two, differenced
 ```
 
@@ -1870,7 +1870,7 @@ deterministic and reads the same records, so the *logic* has an oracle even
 though the drawing does not — the same way it did for the scripts.
 
 **The tree had to be lifted first.** A panel, its lists and their items are
-`.data` in `Runtime 2.exe`, not in `gamedata/`, so `tables/ui_widgets.json` now
+`.data` in `Runtime.exe`, not in `gamedata/`, so `tables/ui_widgets.json` now
 carries them — 44 panels (31 screens plus 13 children), 125 lists, 572 items —
 for exactly the reason the VM opcode table is carried, and `exe tables`
 re-derives it so it cannot go stale.
@@ -3445,7 +3445,7 @@ that carry no styling and no width.
 ## It boots
 
 ```
-$ ./build/omk ../fr --tables ../tables
+$ ./build/omk ../gamedata --tables ../tables
 Omikron - the replica, booted fullscreen
   movies   3 of 3 present in FLIS/
   boot     Game_Start("aventure.scx") - 20 effect sprites, 53 sounds

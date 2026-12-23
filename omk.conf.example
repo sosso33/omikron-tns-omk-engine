@@ -18,7 +18,7 @@
 
 # --- the game data --------------------------------------------------------
 # Your own copy of Omikron: The Nomad Soul - the directory holding IAM/,
-# MESHES/, SCPTDATA/, MORPH/ and `Runtime 2.exe`. Nothing here ships it, and
+# MESHES/, SCPTDATA/, MORPH/ and `Runtime.exe`. Nothing here ships it, and
 # most tools need it. Environment: OMK_DATA
 #
 # data = gamedata
@@ -27,7 +27,7 @@
 
 
 # --- the disassembly ------------------------------------------------------
-# An IDA listing of `Runtime 2.exe`, and the Hex-Rays decompilation beside it.
+# An IDA listing of `Runtime.exe`, and the Hex-Rays decompilation beside it.
 # A disassembly is a derivative work of the binary, so this repository does
 # not distribute one; point at your own if you have produced it.
 #

@@ -25701,7 +25701,7 @@ def c_boot_sequence():
     consts = (f32(0x4BC1CC), f32(0x4BC1EC), f32(0x4BC1F4),
               f32(0x4C30D8), f32(0x4C30E8), f32(0x4C30E4), f32(0x4BC208))
     # the boot chain's own strings, in the image
-    img = open(omkpaths.data("Runtime 2.exe"), "rb").read()
+    img = open(omkpaths.exe_path(), "rb").read()
     strs = tuple(int(t in img) for t in
                  (b"NOFMV", b"WINDOW", b"aventure.scx", b"IMAGES\\OMIKRON.BMP",
                   # LOWERCASE in the image, UPPERCASE on the disc - the boot
@@ -44015,7 +44015,7 @@ def c_ctl_combat():
 def c_ctl_special_moves():
     """ASSETS: every .CTL move name resolves in the binary's tab_special_move."""
     import glob, anim_ctl
-    d = open(omkpaths.data("Runtime 2.exe"), "rb").read()
+    d = open(omkpaths.exe_path(), "rb").read()
     table, off, r = set(), 0xC9D68, 0     # tab_special_move[] at VA 0x4CB168
     while True:
         row = d[off + 12 * r: off + 12 * r + 12]
@@ -48358,8 +48358,8 @@ def c_binary_identity():
     """
     s = _need("clean")
     if s: return s
-    f = omkpaths.data("Runtime 2.exe")
-    if not os.path.exists(f): return "missing", "gamedata/Runtime 2.exe", ""
+    f = omkpaths.exe_path(required=False)
+    if not f: return "missing", "the engine's Runtime.exe", ""
     d = open(f, "rb").read()
     pe = struct.unpack_from("<I", d, 0x3c)[0]
     nsec = struct.unpack_from("<H", d, pe + 6)[0]
@@ -48384,8 +48384,15 @@ def c_binary_identity():
         if not h: continue
         ent = struct.unpack_from("<2I", d, off + 8 * r["op"])
         same += (ent[0] == h and ent[1] == r["operands"])
-    old = os.path.getsize(omkpaths.data("Runtime.exe"))
-    return (base, len(secs), off is not None, same, old),            (0x400000, 5, True, 152, 280290),            "Runtime 2.exe image base; sections; the VM table is addressable; "            "opcode entries matching clean/_vmsummary.json; and the size of "            "the OTHER Runtime.exe, which the decompilation is not of"
+    # the disc's small launcher too, where the tree holds both (an ordinary
+    # copy of the game has one `Runtime.exe`, and then there is none to size)
+    other = omkpaths.data("Runtime.exe")
+    both = os.path.exists(other) and not os.path.samefile(other, f)
+    got = (base, len(secs), off is not None, same)
+    want = (0x400000, 5, True, 152)
+    if both:
+        got, want = got + (os.path.getsize(other),), want + (280290,)
+    return got, want,            "the engine's image base; sections; the VM table is addressable; "            "opcode entries matching clean/_vmsummary.json; and the size of "            "the OTHER Runtime.exe, which the decompilation is not of"
 
 
 def c_forwarder():
